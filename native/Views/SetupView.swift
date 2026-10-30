@@ -6,54 +6,81 @@ struct OnboardingView: View {
     private var settingUp: Bool { studio.onboardingSetup }
 
     var body: some View {
-        VStack(spacing: 0) {
-            Spacer(minLength: 24)
-            Group {
+        ScrollView {
+            VStack(spacing: 0) {
                 if settingUp {
-                    VStack(alignment: .leading, spacing: 20) {
-                        Text("Install the local models").font(.system(size: 28, weight: .bold, design: .rounded))
-                        SetupPanel(studio: studio, plan: .engines(.preferred), quality: nil, doneTitle: "Start Your First Cover") { studio.finishOnboarding() }
-                    }
+                    setup
                 } else {
                     welcome
                 }
+                if studio.isReady, !studio.installer.running, !studio.installer.succeeded {
+                    Button("Set Up Later") { studio.finishOnboarding() }
+                        .buttonStyle(.plain).foregroundStyle(.secondary).padding(.top, 24)
+                }
             }
             .frame(maxWidth: 520)
-            Spacer(minLength: 24)
-            // Setup can wait when the app is otherwise working.
-            if studio.isReady, !studio.installer.running, !studio.installer.succeeded {
-                Button("Set Up Later") { studio.finishOnboarding() }.buttonStyle(.plain).foregroundStyle(.secondary).padding(.bottom, 22)
-            }
+            .frame(maxWidth: .infinity, minHeight: 620)
+            .padding(.horizontal, 32).padding(.vertical, 32)
         }
-        .padding(.horizontal, 40)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .animation(.snappy(duration: 0.3), value: settingUp)
     }
 
+    private var setup: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            if !studio.installer.running && !studio.installer.succeeded && studio.installer.steps.isEmpty {
+                Button { studio.onboardingSetup = false } label: {
+                    Label("Back", systemImage: "chevron.left")
+                }
+                .buttonStyle(.plain).foregroundStyle(.secondary)
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                Text("One little setup")
+                    .font(.system(size: 30, weight: .bold, design: .rounded))
+                Text("Then you’re ready to make something new.")
+                    .font(.title3).foregroundStyle(.secondary)
+            }
+            SetupPanel(studio: studio, plan: .engines(.preferred), quality: nil, doneTitle: "Start Your First Cover") { studio.finishOnboarding() }
+        }
+    }
+
     private var welcome: some View {
-        VStack(spacing: 30) {
+        VStack(spacing: 32) {
             VStack(spacing: 16) {
-                MoonMark(size: 92)
-                Text("Welcome to Moonshift").font(.system(size: 34, weight: .bold, design: .rounded))
+                MoonMark(size: 100)
+                VStack(spacing: 8) {
+                    Text("Welcome to Moonshift")
+                        .font(.system(size: 34, weight: .bold, design: .rounded))
+                    Text("Give a song a whole new sound.")
+                        .font(.title3).foregroundStyle(.secondary)
+                }
+                .multilineTextAlignment(.center)
             }
             VStack(alignment: .leading, spacing: 20) {
-                point("waveform", Theme.cool, "Bring a song", "Drop in a recording and its lyrics.")
-                point("wand.and.stars", Theme.accent, "Give it a new sound", "Pick a style and a singer. Moonshift keeps the melody and performs the rest anew.")
-                point("lock.fill", .secondary, "It stays on your Mac", "The models run locally. Your songs and covers are never uploaded.")
+                point("music.note", Theme.cool, "Bring a song", "Add a recording and its lyrics.")
+                point("wand.and.stars", Theme.accent, "Make it yours", "Choose a style and singer, then create a fresh cover.")
+                point("lock.fill", .secondary, "Made on your Mac", "Your songs and covers stay here.")
             }
-            Button("Continue") { studio.onboardingSetup = true }.buttonStyle(.primaryLarge).keyboardShortcut(.defaultAction)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .card(padding: 22)
+            VStack(spacing: 12) {
+                Button("Get Started") { studio.onboardingSetup = true }
+                    .buttonStyle(.primaryLarge).keyboardShortcut(.defaultAction)
+                Text("A one-time download gets everything ready.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
         }
     }
 
     private func point(_ symbol: String, _ tint: some ShapeStyle, _ title: String, _ detail: String) -> some View {
         HStack(alignment: .top, spacing: 16) {
-            Image(systemName: symbol).font(.title2).foregroundStyle(tint).frame(width: 36)
+            Image(systemName: symbol).font(.title3.weight(.medium)).foregroundStyle(tint).frame(width: 32, height: 24)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.headline)
                 Text(detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
+
 }
 
 /// Installing from Settings or the Create step, after onboarding.
@@ -153,7 +180,7 @@ struct SetupPanel: View {
                 Text("A small helper that can name a recording from a short audio fingerprint sent to Shazam. It is only used when you ask for it.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
-                Text("Moonshift downloads its music and transcription models once, and builds its engine for your Mac. After that, covers are made offline.")
+                Text(studio.service.isPackaged ? "Moonshift downloads what it needs once. After that, you can make covers offline." : "Moonshift downloads its models and builds its engine for your Mac. After that, you can make covers offline.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if let quality {
                     VStack(spacing: 8) {
