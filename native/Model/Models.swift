@@ -23,6 +23,14 @@ struct Voice: Identifiable, Equatable {
               prompt: "Bright male pop tenor, clean agile voice, crisp diction, melodic runs and layered chorus harmonies"),
         .init(id: "cipher", name: "Cipher", character: "Rhythmic rap", symbol: "waveform", color: .yellow,
               prompt: "Low male rap voice, articulate rhythmic flow, confident delivery, tightly locked to the beat"),
+        .init(id: "jinx", name: "Jinx", character: "Sharp female rap", symbol: "music.mic", color: .green,
+              prompt: "Female rap voice, sharp punchy flow, playful bite, confident delivery, melodic sung hooks"),
+        .init(id: "blaze", name: "Blaze", character: "Rock belter", symbol: "speaker.wave.3.fill", color: .indigo,
+              prompt: "Female rock mezzo, raspy powerful belt, gritty edge, fearless full-throated chorus"),
+        .init(id: "echo", name: "Echo", character: "Soft indie falsetto", symbol: "leaf.fill", color: .teal,
+              prompt: "Gentle male indie voice, soft falsetto, hushed close-mic verses, fragile airy delivery"),
+        .init(id: "sterling", name: "Sterling", character: "Classic crooner", symbol: "music.note", color: .brown,
+              prompt: "Rich male crooner baritone, smooth legato phrasing, warm vibrato, easy big-band swagger"),
         .init(id: "duet", name: "Two of Us", character: "Harmonising duet", symbol: "person.2.fill", color: .cyan,
               prompt: "Male and female vocal duet, alternating verses, blended harmonies in the chorus, call and response")
     ]
