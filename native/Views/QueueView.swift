@@ -84,7 +84,8 @@ private struct QueueItem: View {
             work = cover.takes == 1 ? "Creating a take" : "Creating \(cover.takes) takes"
         }
         let style = job.isTranscription ? nil : cover.cover_preset.isEmpty ? nil : cover.cover_preset
-        return [work, style].compactMap { $0 }.joined(separator: " · ")
+        let game = studio.relay(for: cover.id).map { "Telephone, round \($0.round) of \($0.rounds)" }
+        return [game ?? work, game == nil ? style : nil].compactMap { $0 }.joined(separator: " · ")
     }
 
     private var waiting: String {

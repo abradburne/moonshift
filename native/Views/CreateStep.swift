@@ -135,9 +135,13 @@ struct CreateStep: View {
     }
 
     private var tempoNote: String {
-        guard let bpm = studio.originalTempo(of: studio.project.cover_source) else { return studio.project.tempoLabel }
+        // An edited score, such as a waltz, has a tempo of its own.
+        let edited = studio.project.hasEditedScore
+        let marked = edited ? studio.project.abc.firstMatch(of: #/(?m)^Q:\s*(?:\d+/\d+\s*=\s*)?(\d+)/#).flatMap { Double($0.1) } : nil
+        guard let bpm = marked ?? studio.originalTempo(of: studio.project.cover_source) else { return studio.project.tempoLabel }
         let new = Int((bpm * studio.project.tempo).rounded())
-        return studio.project.tempo == 1 ? "Original tempo · \(Int(bpm)) BPM" : "\(studio.project.tempoLabel) · \(Int(bpm)) → \(new) BPM"
+        let base = marked != nil ? "Score tempo" : "Original tempo"
+        return studio.project.tempo == 1 ? "\(base) · \(Int(bpm)) BPM" : "\(studio.project.tempoLabel) · \(Int(bpm)) → \(new) BPM"
     }
 
     private var lengthNote: String {
@@ -313,6 +317,7 @@ private struct TakeCard: View {
     var job: Job
     var track: AudioTrack
     @State private var confirmingDelete = false
+    @State private var telephone = false
 
     private var isCurrent: Bool { studio.player.source == track.audio }
     private var snapshot: Project { job.request.project }
@@ -358,6 +363,8 @@ private struct TakeCard: View {
                         Button("Render Again in 8-bit", systemImage: "waveform.badge.plus") { Task { await studio.rerender(track, of: job, at: .high) } }
                             .disabled(studio.locked || studio.health?.ready(.high) != true)
                     }
+                    Button("Play Telephone…", systemImage: "phone.arrow.right") { telephone = true }
+                        .disabled(studio.health?.transcriptionReady != true)
                     Divider()
                     Button("Delete Take…", systemImage: "trash", role: .destructive) { confirmingDelete = true }
                 } label: {
@@ -374,6 +381,7 @@ private struct TakeCard: View {
             }
         }
         .card(padding: 16)
+        .sheet(isPresented: $telephone) { TelephoneSheet(studio: studio, job: job, track: track) }
         .confirmationDialog("Delete this take?", isPresented: $confirmingDelete) {
             Button("Delete Take", role: .destructive) { Task { await studio.delete(job) } }
         } message: {

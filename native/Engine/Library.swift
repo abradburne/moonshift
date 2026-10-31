@@ -146,7 +146,7 @@ final class Library: @unchecked Sendable {
         return project
     }
 
-    /// Removes a cover, its takes, and its recording when no other cover uses it. Returns how many jobs went with it.
+    /// Removes a cover, its takes, and the recordings they used that nothing else does. Returns how many jobs went with it.
     @discardableResult func deleteProject(_ id: String) throws -> Int {
         defer { onChanged() }
         return try withLock {
@@ -159,9 +159,12 @@ final class Library: @unchecked Sendable {
             }
             try FileManager.default.removeItem(at: data.appendingPathComponent("projects/\(id).json"))
             projectsByID[id] = nil
-            let source = project.cover_source
-            if source.hasPrefix("imports/"), !projectsByID.values.contains(where: { $0.cover_source == source }) {
-                try? FileManager.default.removeItem(at: data.appendingPathComponent(source))
+            // A game of telephone leaves a recording for each round behind its takes.
+            let sources = Set([project.cover_source] + owned.flatMap { [$0.request.project.cover_source, $0.request.source] })
+            for source in sources where source.hasPrefix("imports/") {
+                let used = projectsByID.values.contains { $0.cover_source == source }
+                    || jobsByID.values.contains { $0.request.project.cover_source == source || $0.request.source == source }
+                if !used { try? FileManager.default.removeItem(at: data.appendingPathComponent(source)) }
             }
             counter += 1
             return owned.count

@@ -44,6 +44,22 @@ import SwiftUI
                 if await studio.installer.install(.engines(.standard), installingTools: true) { await studio.installFinished() }
             case "queue":
                 studio.showingQueue = true
+            case "minor", "waltz", "frankensong":
+                // Makes the remix, shows it with its score open, then deletes it again.
+                UserDefaults.standard.set(true, forKey: "ScoreExpanded")
+                let before = studio.project.id
+                if scene == "minor" { await studio.remix(.mood) }
+                else if scene == "waltz" { await studio.remix(.waltz) }
+                else if let tune = studio.heardCovers.first, let harmony = studio.chordCovers.first(where: { $0.id != tune.id && $0.cover_source != tune.cover_source }) {
+                    await studio.frankensong(melody: tune, chords: harmony, lyrics: tune)
+                }
+                await settle(2)
+                capture(scene)
+                if studio.project.id != before {
+                    await studio.save()
+                    if !studio.project.id.isEmpty { await studio.delete(studio.project) }
+                }
+                continue
             case "workspace":
                 studio.finishOnboarding()
             case "play":

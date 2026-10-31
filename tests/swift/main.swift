@@ -306,6 +306,19 @@ await test("a take can be extended or rendered again from its saved song") {
     checkThrows({ try JobRequest(kind: "generate", project: again, continuing: true).validate() }, containing: "Choose the take")
 }
 
+await test("deleting a cover removes the recordings its earlier takes were made from") {
+    let library = try temporaryLibrary()
+    let first = try imported(library, "round-1.wav"), second = try imported(library, "round-2.wav")
+    let cover = try library.save(song { $0.cover_source = first })
+    let heard = try library.createJob(JobRequest(kind: "transcribe", project: cover, source: first))
+    try library.cancelJob(heard.id)
+    // The cover has moved on to the next round's recording; the first is only in its job.
+    try library.save(song { $0.id = cover.id; $0.cover_source = second })
+    try library.deleteProject(cover.id)
+    check(!FileManager.default.fileExists(atPath: library.data.appendingPathComponent(first).path))
+    check(!FileManager.default.fileExists(atPath: library.data.appendingPathComponent(second).path))
+}
+
 await test("deleting a cover removes its takes and its unshared recording") {
     let library = try temporaryLibrary()
     let source = try imported(library)
@@ -431,6 +444,108 @@ await test("covers written by the Python service still load") {
     let loaded = try reopened.job(id)
     check(loaded.tracks.count == 1 && loaded.request.project.engine == "auto" && loaded.request.project.cot == "full")
     check(timestamp().matchesPattern(#"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}\+00:00$"#), timestamp())
+}
+
+// MARK: Remixes
+
+let remixScore = """
+X:1
+T:
+M:4/4
+L:1/16
+Q:1/4=120
+V: Vocal clef=treble name="Vocal Melody" snm="Vocal"
+V: Ins clef=treble name="Ins Melody" snm="Inst."
+K:C
+% intro
+V: Vocal
+"C"z16|"G"z16|
+V: Ins
+C4E4G4c4|B,4D4G4z4|
+% verse
+V: Vocal
+"C"z4E4E4G4|"Am"A4c4-"F"c4B4|"G7"d8-d4z4|"Fmaj7"^F4F4e4z4|
+V: Ins
+Z4|
+% chorus
+V: Vocal
+M:3/4
+"Dm"d4_e4e4|
+V: Ins
+M:3/4
+Z|
+V: Vocal
+M:4/4
+K:Am
+"E"^g8a8|"Am"a16|
+V: Ins
+M:4/4
+K:Am
+Z2|
+"""
+
+func pitches(_ score: Score, voice: Int = 0) -> [Int] { score.voices[voice].notes.compactMap { $0.pitch?.midi } }
+func chordNames(_ score: Score) -> [String] { score.voices.flatMap { $0.chords.map(\.value) } }
+
+await test("a score reads as timed notes and writes back unchanged") {
+    let score = try Score(remixScore)
+    check(score.voices.map(\.id) == ["Vocal", "Ins"] && score.sections.map(\.value) == ["intro", "verse", "chorus"])
+    check(score.meters.map(\.value.text) == ["4/4", "3/4", "4/4"] && score.keys.map(\.value.text) == ["C", "Am"])
+    // E E G A c(tied) B d(tied) ^F F(sharp carries in the bar) e d _e e(flat carries) ^g a a
+    check(pitches(score) == [64, 64, 67, 69, 72, 72, 71, 74, 74, 66, 66, 76, 74, 75, 75, 80, 81, 81], "\(pitches(score))")
+    check(score.length == 16 * 8 + 12)
+    let again = try Score(score.abc)
+    check(again.voices == score.voices && again.meters == score.meters && again.keys == score.keys && again.sections == score.sections, score.abc)
+    check(LyricFit.sections(of: score.abc).map(\.notes) == LyricFit.sections(of: remixScore).map(\.notes))
+    checkThrows({ _ = try Score("X:1\nL:1/8\nK:C\n(3CDE|") }, containing: "triplets")
+    checkThrows({ _ = try Score("X:1\nL:1/8\nK:C\nC/2D|") }, containing: "shorter than")
+    checkThrows({ _ = try Score("X:1\nL:1/8\nC|") }, containing: "no key")
+}
+
+await test("the mood flips between major and minor, chords and all") {
+    let flipped = try Score(Score.flippingMood(remixScore))
+    check(flipped.keys.map(\.value.text) == ["Cm", "A"])
+    // In C minor the E, A and B fall a semitone; in A major the C, F and G rise.
+    check(pitches(flipped) == [63, 63, 67, 68, 72, 72, 70, 74, 74, 66, 66, 75, 74, 75, 75, 80, 81, 81], "\(pitches(flipped))")
+    check(chordNames(flipped) == ["Cm", "Gm", "Cm", "Ab", "Fm", "Gm7", "Fm7", "Ddim", "E", "A"], "\(chordNames(flipped))")
+    let minor = try Score("X:1\nM:4/4\nL:1/4\nK:Am\n\"Am\"A\"F\"c\"G\"=G\"Dm\"f|").flippingMood()
+    check(chordNames(minor) == ["A", "F#m", "G#dim", "D"] && pitches(minor) == [69, 73, 68, 78], "\(chordNames(minor)) \(pitches(minor))")
+    // Flipping twice gives a major song back. Minor becomes natural minor, so a raised seventh
+    // (the G sharp of A minor) stays raised in the major and falls on the way back.
+    let back = try Score(Score.flippingMood(Score.flippingMood(remixScore)))
+    let original = try Score(remixScore)
+    // Notes outside the scale (the chorus's E flat in C major) are left alone by either flip, so they do not come back.
+    let major = { (score: Score) in score.voices[0].notes.filter { $0.start < 16 * 6 } }
+    check(major(back) == major(original) && Array(chordNames(back).prefix(8)) == Array(chordNames(original).prefix(8)))
+    check(pitches(back).suffix(3) == [79, 81, 81] && back.keys == original.keys)
+    checkThrows({ _ = try Score("X:1\nL:1/4\nK:Ddor\nD|").flippingMood() }, containing: "mode")
+}
+
+await test("a waltz holds each first beat twice as long, in bars of three") {
+    let abc = try Score.waltz("X:1\nM:4/4\nL:1/16\nQ:1/4=120\nK:C\n% verse\nC4D4E4F4|G16|\n% chorus\nM:3/4\nA4B4c4|")
+    let waltz = try Score(abc)
+    // The 4/4 bars grow by half and the 3/4 bar stays, so the tempo rises to keep the length: 120 × 60 / 44.
+    check(waltz.meters.map(\.value.text) == ["3/4"] && abc.contains("Q:1/4=164"), abc)
+    let notes = waltz.voices[0].notes.map { [$0.start, $0.length] }
+    check(notes == [[0, 8], [8, 4], [12, 8], [20, 4], [24, 12], [36, 12], [48, 4], [52, 4], [56, 4]], "\(notes)")
+    check(waltz.sections.map(\.start) == [0, 48])
+    check(abc.contains("G12-|G12|"), abc)
+    check(LyricFit.sections(of: abc).map(\.notes) == [5, 3])
+    checkThrows({ _ = try Score.waltz("X:1\nM:3/4\nL:1/4\nK:C\nCDE|") }, containing: "already in three")
+}
+
+await test("a melody borrows another song's chords, section by section, in its own key") {
+    let melody = "X:1\nM:4/4\nL:1/4\nK:C\n% verse\nV: Vocal\nCDEF|GABc|CDEF|\n% chorus\nV: Vocal\nc4|c4|"
+    let other = "X:1\nM:4/4\nL:1/4\nK:Em\n% chorus\nV: Vocal\n\"G\"B4|\"D\"A2\"C\"G2|\n% verse\nV: Vocal\n\"Em\"E4|z4|"
+    let mixed = try Score(Score.frankensong(melody: melody, chords: other))
+    // Verse from verse, looped, with the chord still sounding carried into the next bar;
+    // chorus from chorus. E minor's chords move to C major's relative, A minor.
+    let laid = mixed.voices[0].chords.map { "\($0.start):\($0.value)" }
+    check(laid == ["0:Am", "4:Am", "8:Am", "12:C", "16:G", "18:F"], "\(laid)")
+    // A note under a new chord is split and tied, but sings the same.
+    let sung = { (score: Score) in score.voices[0].notes.enumerated().filter { $0.offset == 0 || !score.voices[0].notes[$0.offset - 1].tie }.compactMap(\.element.pitch?.midi) }
+    check(sung(mixed) == sung(try Score(melody)))
+    checkThrows({ _ = try Score.frankensong(melody: melody, chords: melody) }, containing: "no chords")
 }
 
 // MARK: Rendering

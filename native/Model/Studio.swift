@@ -63,7 +63,7 @@ import Observation
     @ObservationIgnored var lookupToken = UUID()
 
     /// Covers waiting for a transcription before their take is queued. Covers of the same song share one.
-    private var chains: [(job: String, cover: Project)] = [] {
+    var chains: [(job: String, cover: Project)] = [] {
         // The runner keeps a song's turn while one of its covers waits to be queued.
         didSet {
             let (was, now) = (Set(oldValue.map(\.job)), Set(chains.map(\.job)))
@@ -72,7 +72,11 @@ import Observation
         }
     }
     @ObservationIgnored private var saved = Project()
-    @ObservationIgnored private var advancing: Set<String> = []
+    @ObservationIgnored var advancing: Set<String> = []
+    /// Games of telephone in progress: covers whose newest take is listened to and covered again.
+    var relays: [Relay] = []
+    /// Relays between rounds, bringing in the last take as the next recording.
+    @ObservationIgnored var passing: Set<String> = []
     @ObservationIgnored private var autosave: Task<Void, Never>?
     @ObservationIgnored private var saving: Task<Bool, Never>?
     @ObservationIgnored private var estimating: Task<Void, Never>?
@@ -137,7 +141,9 @@ import Observation
         return title.trimmed.isEmpty ? Project.untitled : title
     }
     /// Editing pauses while this cover is being created, so the take matches what you see.
-    var locked: Bool { submitting || importing || activeJob != nil || chains.contains { $0.cover.id == project.id } }
+    var locked: Bool {
+        submitting || importing || activeJob != nil || chains.contains { $0.cover.id == project.id } || relays.contains { $0.cover == project.id }
+    }
     var takes: [Job] { currentJobs.filter { $0.isGeneration && !$0.tracks.isEmpty } }
     /// A stopped or failed attempt worth showing: the most recent job, if it did not finish.
     var setback: Job? {
@@ -151,7 +157,8 @@ import Observation
     }
 
     func isBusy(_ id: String) -> Bool {
-        !id.isEmpty && (jobs.contains { $0.active && $0.request.project.id == id } || chains.contains { $0.cover.id == id })
+        !id.isEmpty && (jobs.contains { $0.active && $0.request.project.id == id } || chains.contains { $0.cover.id == id }
+                        || relays.contains { $0.cover == id })
     }
 
     func takeCount(_ id: String) -> Int {
@@ -374,6 +381,7 @@ import Observation
         }
         settled = finished
         advanceChains()
+        advanceRelays()
 
         // Keep the Mac awake, and the app out of App Nap, while a cover is made.
         let working = jobs.contains(where: \.active)
@@ -387,7 +395,8 @@ import Observation
 
     // MARK: Editing and saving
 
-    private var isDirty: Bool { project.content != saved.content }
+    /// Changed since it was saved, or never saved at all though there is something to keep, like a duplicate or a remix.
+    private var isDirty: Bool { project.content != saved.content || (project.id.isEmpty && project.hasContent) }
 
     private func projectDidChange(from old: Project) {
         guard project != old else { return }
@@ -395,7 +404,7 @@ import Observation
         if project.content != old.content { scheduleEstimate() }
     }
 
-    private func scheduleSave() {
+    func scheduleSave() {
         autosave?.cancel()
         autosave = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1))
@@ -449,12 +458,12 @@ import Observation
     }
 
     /// Reflects a saved cover in the library without waiting for the next poll.
-    private func remember(_ stored: Project) {
+    func remember(_ stored: Project) {
         projects.removeAll { $0.id == stored.id }
         projects.insert(stored, at: 0)
     }
 
-    private func load(_ target: Project) {
+    func load(_ target: Project) {
         showingQueue = false
         resetLookup()
         pinnedSeed = nil
@@ -597,7 +606,11 @@ import Observation
                 // The cover stays locked until its music job is queued.
                 guard advancing.insert(snapshot.id).inserted else { continue }
                 Task {
-                    await generate(snapshot, from: job)
+                    let made = await generate(snapshot, from: job)
+                    // A game of telephone follows the take it has just queued, or ends if there is none.
+                    if let relay = relays.firstIndex(where: { $0.cover == snapshot.id }) {
+                        if let made { relays[relay].render = made.id } else { relays.remove(at: relay) }
+                    }
                     chains.removeAll { $0.job == id && $0.cover.id == snapshot.id }
                     advancing.remove(snapshot.id)
                 }
@@ -608,13 +621,13 @@ import Observation
     }
 
     /// Queues the music job with the score heard in the reference song.
-    private func generate(_ snapshot: Project, from transcription: Job?, resuming: Job? = nil, labelling: Bool = true) async {
+    @discardableResult func generate(_ snapshot: Project, from transcription: Job?, resuming: Job? = nil, labelling: Bool = true) async -> Job? {
         var cover = snapshot
         // A score edited by hand or by an agent is rendered as written.
         if !cover.hasEditedScore {
             guard let transcription, let score = cover.keepsHarmony ? transcription.result.full_abc : transcription.result.abc, !score.isEmpty else {
                 notice = Notice(title: "No melody was found", message: "Moonshift could not hear a usable melody in this recording. Try a clearer recording of the song.")
-                return
+                return nil
             }
             cover.abc = score
             cover.cover_job = transcription.id
@@ -628,12 +641,12 @@ import Observation
             project.abc = cover.abc
             project.lyrics = cover.lyrics
             project.cover_job = cover.cover_job
-            guard await save() else { return }
+            guard await save() else { return nil }
         }
-        await submit(JobRequest(kind: "generate", project: cover, resumeFrom: resuming?.id ?? ""))
+        return await submit(JobRequest(kind: "generate", project: cover, resumeFrom: resuming?.id ?? ""))
     }
 
-    @discardableResult private func submit(_ request: JobRequest) async -> Job? {
+    @discardableResult func submit(_ request: JobRequest) async -> Job? {
         do {
             let job = try service.createJob(request)
             await refresh()

@@ -127,6 +127,9 @@ struct WorkspaceView: View {
                         .help("Move between the song, its new style, and your takes")
                     }
                 }
+                if !studio.showingQueue {
+                    ToolbarItem(placement: .primaryAction) { RemixMenu(studio: studio) }
+                }
                 ToolbarItem(placement: .primaryAction) {
                     Button { Task { await studio.newCover() } } label: { Label("New Cover", systemImage: "plus") }
                         .help("Start a new cover")
