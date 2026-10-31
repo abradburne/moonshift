@@ -15,7 +15,7 @@ struct CoverPreset: Codable, Identifiable, Equatable {
     var color: Color? { CoverPreset.looks[id]?.color }
 
     private static let looks: [String: (symbol: String, color: Color)] = [
-        "jazz": ("pianokeys", .indigo), "soul": ("heart.fill", .orange), "acoustic": ("guitars.fill", .brown), "synth": ("waveform", .pink),
+        "jazz": ("pianokeys", .indigo), "pop": ("music.mic.circle.fill", .pink), "soul": ("heart.fill", .orange), "acoustic": ("guitars.fill", .brown), "synth": ("waveform", .pink),
         "country": ("sun.dust.fill", .yellow), "punk": ("bolt.fill", .green), "cinematic": ("film.fill", .teal),
         "bossa": ("beach.umbrella.fill", .mint),
         "rnb": ("moon.stars.fill", .purple), "altrnb": ("cloud.moon.fill", .indigo), "neosoul": ("cup.and.saucer.fill", .brown),
@@ -46,6 +46,8 @@ struct CoverPreset: Codable, Identifiable, Equatable {
     static let families: [PresetFamily] = [
         PresetFamily(id: "essentials", title: "Essentials", presets: [
             builtin("jazz", "Late-night jazz", voice: "velvet", "Intimate jazz club, brushed drums, upright bass, warm piano, subtle swing, spacious live-room production"),
+            builtin("pop", "Top 40 pop", voice: "aria",
+                "Modern Top 40 pop, punchy programmed drums, deep sub bass, bright layered synths and plucks, catchy topline hooks, pre-chorus lift into a huge stacked chorus, crisp radio-ready production"),
             builtin("soul", "Vintage soul", voice: "ember", "Vintage soul, live rhythm section, warm electric piano, expressive bass, brass accents, rich analog production"),
             builtin("acoustic", "Acoustic", voice: "atlas", "Stripped-back acoustic, fingerpicked guitar, gentle percussion, warm intimate room, natural dynamics"),
             builtin("synth", "80s synth-pop", voice: "nova", "1980s synth-pop, shimmering analog synths, pulsing bass, gated drums, wide lush chorus, polished retro production"),

@@ -14,6 +14,8 @@ Their original licenses and notices remain alongside the downloaded files.
 | Quantized YuE2 conversions | [Conversion card](https://huggingface.co/audio-cpp/Yue2-3B-GGUF); original model-weight terms apply |
 | SheetSage2 | [Model card](https://huggingface.co/m-a-p/SheetSage2), [license](https://huggingface.co/m-a-p/SheetSage2/blob/main/LICENSE), [third-party notices](https://huggingface.co/m-a-p/SheetSage2/blob/main/THIRD_PARTY_NOTICES.md) |
 | MERT-v2-FullSong | [Model card](https://huggingface.co/m-a-p/MERT-v2-FullSong), [license](https://huggingface.co/m-a-p/MERT-v2-FullSong/blob/main/LICENSE) |
+| Hybrid Demucs (instrumentals) | [Paper and code](https://github.com/facebookresearch/demucs), MIT license; the `HDEMUCS_HIGH_MUSDB_PLUS` weights are downloaded through [torchaudio](https://pytorch.org/audio/stable/generated/torchaudio.pipelines.HDEMUCS_HIGH_MUSDB_PLUS.html) the first time a take is separated |
+| Apple Foundation Models, Image Playground and Speech | Parts of macOS, used where the system provides them, on the Mac: rewriting lyrics, making cover images, and hearing a take's words for its lyric video |
 | uv | [Repository](https://github.com/astral-sh/uv), MIT or Apache 2.0; included in release builds to create the Python environments |
 | FFmpeg | [Project and license](https://ffmpeg.org/legal.html); a static build is installed during setup through [imageio-ffmpeg](https://github.com/imageio/imageio-ffmpeg) (BSD 2-Clause) to read recordings |
 | Optional ShazamIO song recognition | [Source and MIT license](https://github.com/shazamio/ShazamIO); unofficial Shazam interface, used only for opt-in online identification |

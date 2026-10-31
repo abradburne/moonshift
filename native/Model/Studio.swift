@@ -40,7 +40,7 @@ import Observation
     var showingQueue = false
     var notice: Notice?
     var importing = false
-    private(set) var submitting = false
+    var submitting = false
     /// Takes that finished since the app opened and have not been played.
     private(set) var unheard: Set<String> = []
     /// A take's seed that the next takes of this cover reuse, instead of a new one each.
@@ -63,7 +63,14 @@ import Observation
     @ObservationIgnored var lookupToken = UUID()
 
     /// Covers waiting for a transcription before their take is queued. Covers of the same song share one.
-    var chains: [(job: String, cover: Project)] = [] {
+    /// A cover waiting for a transcription before its take is queued. One cover can wait with several takes.
+    struct Chain {
+        let id = UUID()
+        var job: String
+        var cover: Project
+    }
+
+    var chains: [Chain] = [] {
         // The runner keeps a song's turn while one of its covers waits to be queued.
         didSet {
             let (was, now) = (Set(oldValue.map(\.job)), Set(chains.map(\.job)))
@@ -72,7 +79,8 @@ import Observation
         }
     }
     @ObservationIgnored private var saved = Project()
-    @ObservationIgnored var advancing: Set<String> = []
+    /// Chains whose take is being queued.
+    @ObservationIgnored var advancing: Set<UUID> = []
     /// Games of telephone in progress: covers whose newest take is listened to and covered again.
     var relays: [Relay] = []
     /// Relays between rounds, bringing in the last take as the next recording.
@@ -127,7 +135,8 @@ import Observation
     var isReady: Bool { phase == .ready }
     var hasContent: Bool { project.hasContent }
     var currentJobs: [Job] { project.id.isEmpty ? [] : jobs.filter { $0.request.project.id == project.id } }
-    var activeJob: Job? { currentJobs.first(where: \.active) }
+    /// The transcription or render under way for this cover. A take being separated leaves it free to edit.
+    var activeJob: Job? { currentJobs.first { $0.active && !$0.isSeparation } }
     /// Jobs still to finish, in the order the runner takes them: one song at a time.
     var queue: [Job] { Job.runOrder(jobs) }
     /// Any cover being created, open or not.
@@ -147,7 +156,7 @@ import Observation
     var takes: [Job] { currentJobs.filter { $0.isGeneration && !$0.tracks.isEmpty } }
     /// A stopped or failed attempt worth showing: the most recent job, if it did not finish.
     var setback: Job? {
-        guard let latest = currentJobs.first, ["failed", "cancelled"].contains(latest.status) else { return nil }
+        guard let latest = currentJobs.first(where: { !$0.isSeparation }), ["failed", "cancelled"].contains(latest.status) else { return nil }
         return latest
     }
     var selectedPreset: CoverPreset? { presets.preset(matching: project) }
@@ -560,7 +569,7 @@ import Observation
             await generate(snapshot, from: transcription, labelling: pinnedSeed == nil)
         } else if let job = await submit(JobRequest(kind: "transcribe", project: snapshot, source: snapshot.cover_source)) {
             // An agent or another cover of this song may already be listening to it: this waits for that.
-            chains.append((job.id, snapshot))
+            chains.append(Chain(job: job.id, cover: snapshot))
         }
     }
 
@@ -599,23 +608,23 @@ import Observation
     }
 
     private func advanceChains() {
-        for (id, snapshot) in chains {
-            guard let job = jobs.first(where: { $0.id == id }) else { chains.removeAll { $0.job == id }; continue }
+        for chain in chains {
+            guard let job = jobs.first(where: { $0.id == chain.job }) else { chains.removeAll { $0.job == chain.job }; continue }
             guard !job.active else { continue }
             if job.status == "complete" {
                 // The cover stays locked until its music job is queued.
-                guard advancing.insert(snapshot.id).inserted else { continue }
+                guard advancing.insert(chain.id).inserted else { continue }
                 Task {
-                    let made = await generate(snapshot, from: job)
+                    let made = await generate(chain.cover, from: job)
                     // A game of telephone follows the take it has just queued, or ends if there is none.
-                    if let relay = relays.firstIndex(where: { $0.cover == snapshot.id }) {
+                    if let relay = relays.firstIndex(where: { $0.cover == chain.cover.id }) {
                         if let made { relays[relay].render = made.id } else { relays.remove(at: relay) }
                     }
-                    chains.removeAll { $0.job == id && $0.cover.id == snapshot.id }
-                    advancing.remove(snapshot.id)
+                    chains.removeAll { $0.id == chain.id }
+                    advancing.remove(chain.id)
                 }
             } else {
-                chains.removeAll { $0.job == id }
+                chains.removeAll { $0.job == chain.job }
             }
         }
     }
@@ -652,7 +661,8 @@ import Observation
             await refresh()
             return job
         } catch {
-            report(error, title: request.kind == "transcribe" ? "Moonshift could not start listening" : "This cover could not be started")
+            let titles = ["transcribe": "Moonshift could not start listening", "separate": "This take could not be separated"]
+            report(error, title: titles[request.kind] ?? "This cover could not be started")
             return nil
         }
     }
@@ -685,6 +695,16 @@ import Observation
     }
 
     /// Which of its job's takes a track is, from the folder its audio was saved in.
+    /// A take split into its instrumental and its vocals, finished or under way.
+    func separation(of track: AudioTrack, in job: Job) -> Job? {
+        jobs.first { $0.isSeparation && $0.request.source == track.audio && ($0.active || $0.status == "complete") }
+    }
+
+    /// Splits a take into its instrumental and its a cappella vocals.
+    func separate(_ track: AudioTrack, of job: Job) async {
+        await submit(JobRequest(kind: "separate", project: job.request.project, source: track.audio, resumeFrom: job.id, take: takeNumber(of: track)))
+    }
+
     private func takeNumber(of track: AudioTrack) -> Int {
         track.audio.firstMatch(of: #/take-(\d+)\//#).flatMap { Int($0.1) } ?? 1
     }
@@ -710,8 +730,11 @@ import Observation
     }
 
     func delete(_ job: Job) async {
-        if job.tracks.contains(where: { $0.audio == player.source }) { player.stop() }
+        // A take's instrumental and a cappella go with it.
+        let parts = jobs.filter { $0.isSeparation && $0.request.resume_from == job.id && !$0.active }
+        if (([job] + parts).flatMap(\.tracks)).contains(where: { $0.audio == player.source }) { player.stop() }
         do {
+            for part in parts { try service.deleteJob(part.id) }
             try service.deleteJob(job.id)
             await refresh()
         } catch {
@@ -743,6 +766,8 @@ import Observation
     }
 
     // MARK: Listening
+
+    func markHeard(_ source: String) { unheard.remove(source) }
 
     func toggle(_ track: AudioTrack, title: String) {
         unheard.remove(track.id)

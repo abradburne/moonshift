@@ -10,13 +10,15 @@ extension Studio {
     /// A file dropped on the window: a recording becomes the song, a lyric file its words.
     func importDropped(_ url: URL) async {
         let fileExtension = url.pathExtension.lowercased()
-        if Self.lyricExtensions.contains(fileExtension) {
+        if let type = UTType(filenameExtension: fileExtension), type.conforms(to: .image) {
+            await setArtwork(url)
+        } else if Self.lyricExtensions.contains(fileExtension) {
             step = .song
             await importLyrics(url)
         } else if Self.audioExtensions.contains(fileExtension) {
             await importSong(url)
         } else {
-            notice = Notice(title: "That file is not a song or lyrics", message: "Drop WAV, FLAC, MP3, AIFF or M4A audio, or a TXT, SRT, LRC, WebVTT or TTML lyric file.")
+            notice = Notice(title: "That file is not a song, lyrics or an image", message: "Drop WAV, FLAC, MP3, AIFF or M4A audio, a TXT, SRT, LRC, WebVTT or TTML lyric file, or an image for the cover.")
         }
     }
 
@@ -177,7 +179,8 @@ extension Studio {
         let relative = lossless ? track.flac ?? track.audio : track.audio
         let source = service.file(relative)
         let panel = NSSavePanel()
-        let name = job.request.project.title.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+        let title = job.isSeparation ? "\(job.request.project.title) - \(track.name)" : job.request.project.title
+        let name = title.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
         panel.nameFieldStringValue = "\(name).\(source.pathExtension)"
         panel.allowedContentTypes = [UTType(filenameExtension: source.pathExtension) ?? .audio]
         panel.directoryURL = (UserDefaults.standard.url(forKey: "ExportFolder")) ?? FileManager.default.urls(for: .musicDirectory, in: .userDomainMask).first

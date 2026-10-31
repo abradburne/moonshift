@@ -65,6 +65,7 @@ private struct CoverRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
+            ArtworkView(url: studio.artworkURL(of: project), size: 30)
             VStack(alignment: .leading, spacing: 2) {
                 Text(project.title.trimmed.isEmpty ? Project.untitled : project.title).lineLimit(1)
                 if !project.cover_preset.isEmpty || !project.songLabel.isEmpty {
@@ -97,7 +98,7 @@ private struct QueueRow: View {
                 ProgressView().controlSize(.small)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(studio.title(of: job)).font(.callout.weight(.medium)).lineLimit(1)
-                    Text([job.status == "queued" ? "Waiting" : job.isTranscription ? "Listening" : "Creating",
+                    Text([job.status == "queued" ? "Waiting" : job.isTranscription ? "Listening" : job.isSeparation ? "Separating" : "Creating",
                           waiting > 0 ? "\(waiting) more queued" : nil].compactMap { $0 }.joined(separator: " · "))
                         .font(.caption).foregroundStyle(.secondary)
                 }

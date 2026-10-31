@@ -15,7 +15,18 @@ struct PlayerBar: View {
             .keyboardShortcut(.space, modifiers: [])
             .accessibilityLabel(player.playing ? "Pause" : "Play")
 
-            Text(player.title).font(.callout.weight(.medium)).lineLimit(1).frame(width: 170, alignment: .leading)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(player.title).font(.callout.weight(.medium)).lineLimit(1)
+                if let next = player.upNext.first {
+                    Text("Next: \(next.title)" + (player.upNext.count > 1 ? " +\(player.upNext.count - 1)" : ""))
+                        .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            .frame(width: 170, alignment: .leading)
+            if !player.upNext.isEmpty {
+                Button { player.next() } label: { Image(systemName: "forward.end.fill").font(.caption) }
+                    .buttonStyle(.plain).foregroundStyle(.secondary).help("Play the next take")
+            }
             Text(clockText(player.position)).font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 36, alignment: .trailing)
             Group {
                 if player.waveform.isEmpty {

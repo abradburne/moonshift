@@ -31,6 +31,14 @@ struct Voice: Identifiable, Equatable {
               prompt: "Gentle male indie voice, soft falsetto, hushed close-mic verses, fragile airy delivery"),
         .init(id: "sterling", name: "Sterling", character: "Classic crooner", symbol: "music.note", color: .brown,
               prompt: "Rich male crooner baritone, smooth legato phrasing, warm vibrato, easy big-band swagger"),
+        .init(id: "aria", name: "Aria", character: "Female pop singer", symbol: "music.mic.circle.fill", color: .pink,
+              prompt: "Female pop singer, bright clear modern tone, breathy intimate verses, powerful polished chorus, effortless runs and stacked harmonies"),
+        .init(id: "rose", name: "Rose", character: "English RP female", symbol: "crown.fill", color: .purple,
+              prompt: "Female singer with a crisp received-pronunciation English accent, refined clear diction, warm mezzo tone, elegant restrained phrasing"),
+        .init(id: "shard", name: "Shard", character: "London rapper", symbol: "building.2.fill", color: .gray,
+              prompt: "Male London rapper with a multicultural London English accent, grime and UK rap flow, sharp punchy delivery, quick-fire bars and ad-libs"),
+        .init(id: "belle", name: "Belle", character: "Southern twang", symbol: "sun.max.fill", color: .yellow,
+              prompt: "Female country singer with a warm Southern American twang, bright open vowels, heartfelt storytelling delivery, gentle yodel breaks"),
         .init(id: "duet", name: "Two of Us", character: "Harmonising duet", symbol: "person.2.fill", color: .cyan,
               prompt: "Male and female vocal duet, alternating verses, blended harmonies in the chorus, call and response")
     ]

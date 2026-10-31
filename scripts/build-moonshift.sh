@@ -42,7 +42,13 @@ work=build/intermediates
 rm -rf "$app" "$work"
 mkdir -p build/module-cache "$work" "$app/Contents/MacOS" "$app/Contents/Resources"
 
-xcrun swiftc -swift-version 5 -target arm64-apple-macos14.0 $flags \
+# Apple's on-device language model and Image Playground come with later systems than
+# the app needs: they are linked weakly, so the app still opens where they are missing.
+weak=()
+for framework in FoundationModels ImagePlayground; do
+  weak+=(-Xfrontend -disable-autolink-framework -Xfrontend $framework -Xlinker -weak_framework -Xlinker $framework)
+done
+xcrun swiftc -swift-version 5 -target arm64-apple-macos14.0 $flags $weak \
   -module-cache-path "$PWD/build/module-cache" -parse-as-library native/**/*.swift \
   -o "$app/Contents/MacOS/Moonshift"
 
@@ -92,6 +98,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>NSHighResolutionCapable</key><true/>
   <key>NSHumanReadableCopyright</key><string>© $(date +%Y) Alan Bradburne. Free software under the GNU GPL v3 or later.</string>
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+  <key>NSSpeechRecognitionUsageDescription</key><string>Moonshift listens to a take's vocals on this Mac to time the words of its lyric video.</string>
   $location
   <key>StudioPort</key><integer>${MOONSHIFT_PORT:-8766}</integer>
 </dict>

@@ -74,7 +74,9 @@ private struct QueueItem: View {
     private var summary: String {
         let cover = job.request.project
         let work: String
-        if job.isTranscription {
+        if job.isSeparation {
+            work = "Separating the instrumental from the vocals"
+        } else if job.isTranscription {
             work = studio.leadsToCover(job) ? "Listening to the song, then creating the cover" : "Listening to the song"
         } else if job.request.continuing {
             work = "Extending a take"

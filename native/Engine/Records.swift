@@ -40,6 +40,8 @@ struct Project: Codable, Identifiable, Equatable {
     var song_artist = ""
     var lyrics_source = ""
     var cover_preset = ""
+    /// The cover's image, as `artwork/<id>.png` in the data folder.
+    var artwork = ""
     var updated_at = ""
 
     static let untitled = "Untitled cover"
@@ -64,6 +66,7 @@ struct Project: Codable, Identifiable, Equatable {
         cover_source = value(.cover_source, ""); cover_name = value(.cover_name, ""); cover_job = value(.cover_job, "")
         app_mode = value(.app_mode, "studio"); song_title = value(.song_title, ""); song_artist = value(.song_artist, "")
         lyrics_source = value(.lyrics_source, ""); cover_preset = value(.cover_preset, ""); updated_at = value(.updated_at, "")
+        artwork = value(.artwork, "")
     }
 
     var hasSong: Bool { !cover_source.isEmpty }
@@ -98,6 +101,7 @@ struct Project: Codable, Identifiable, Equatable {
         keep(\.language); keep(\.cot); keep(\.seed); keep(\.cfg_scale); keep(\.temperature); keep(\.max_tokens); keep(\.ode_steps)
         keep(\.takes); keep(\.tempo); keep(\.engine); keep(\.nar_chunk_frames); keep(\.cover_source); keep(\.cover_name)
         keep(\.cover_job); keep(\.app_mode); keep(\.song_title); keep(\.song_artist); keep(\.lyrics_source); keep(\.cover_preset)
+        keep(\.artwork)
         return result
     }
 
@@ -121,6 +125,7 @@ struct Project: Codable, Identifiable, Equatable {
         if let engine, !["auto", "metal-q8", "metal-q4"].contains(engine) { throw ServiceError("engine must be auto, metal-q8 or metal-q4.") }
         if let frames = nar_chunk_frames, ![0, 512, 1024, 2048, 4096].contains(frames) { throw ServiceError("nar_chunk_frames must be 0, 512, 1024, 2048 or 4096.") }
         guard ["studio", "covers"].contains(app_mode) else { throw ServiceError("app_mode must be studio or covers.") }
+        if !artwork.isEmpty, !artwork.matchesPattern(#"^artwork/[a-z0-9-]+\.png$"#) { throw ServiceError("artwork must be an image in the library.") }
     }
 }
 
@@ -222,8 +227,14 @@ struct JobRequest: Codable, Equatable {
 
     /// What a job must ask for before it is queued.
     func validate() throws {
-        guard ["generate", "transcribe"].contains(kind) else { throw ServiceError("A job either transcribes a recording or generates a cover.") }
+        guard ["generate", "transcribe", "separate"].contains(kind) else {
+            throw ServiceError("A job transcribes a recording, generates a cover, or separates a take.")
+        }
         try project.validate()
+        if kind == "separate" {
+            if source.isEmpty || resume_from.isEmpty { throw ServiceError("Choose the take to separate.") }
+            return
+        }
         if !resume_from.isEmpty, kind != "generate" || project.takes != 1 || !(1...8).contains(resume_take) {
             throw ServiceError("Resume saved song tokens as a single music take.")
         }
@@ -318,6 +329,8 @@ struct Job: Codable, Identifiable, Equatable {
     var active: Bool { Job.activeStatuses.contains(status) }
     var isTranscription: Bool { request.kind == "transcribe" }
     var isGeneration: Bool { request.kind == "generate" }
+    /// Splits a take (`resume_from`, `resume_take`) into its instrumental and its vocals.
+    var isSeparation: Bool { request.kind == "separate" }
     var tracks: [AudioTrack] { result.tracks ?? [] }
     var created: Date? { serviceDate(created_at) }
     var started: Date? { started_at.flatMap(serviceDate) }
@@ -328,6 +341,7 @@ struct Job: Codable, Identifiable, Equatable {
     /// written without one, the cover itself.
     var song: String {
         if isTranscription { return request.source }
+        if isSeparation { return request.project.cover_source.isEmpty ? "cover:" + request.project.id : request.project.cover_source }
         return request.project.cover_source.isEmpty ? "cover:" + request.project.id : request.project.cover_source
     }
 

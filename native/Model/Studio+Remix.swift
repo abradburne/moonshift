@@ -67,20 +67,48 @@ extension Studio {
         }
     }
 
-    /// A new cover of the same song with a changed score, opened ready to create. The original is untouched.
-    private func makeCover(from source: Project, title: String, score: String, change: (inout Project) -> Void = { _ in }) async {
+    /// A new cover of the same song, with a changed score or other changes, opened ready to create. The original is untouched.
+    func makeCover(from source: Project, title: String, score: String? = nil, change: (inout Project) -> Void = { _ in }) async {
         let open = source.id.isEmpty || source.id == project.id
         guard await save() else { return }
         var cover = open ? project : source
         cover.id = ""; cover.updated_at = ""
         cover.title = String(title.prefix(160))
-        cover.abc = score
-        cover.score_edited = true
-        if cover.cot == "off" { cover.cot = "melody" }
+        if let score {
+            cover.abc = score
+            cover.score_edited = true
+            if cover.cot == "off" { cover.cot = "melody" }
+        }
         change(&cover)
         load(cover)
         step = .create
         scheduleSave()
+    }
+
+    // MARK: New words
+
+    /// The open cover with rewritten lyrics: a parody, or a translation in `language`.
+    func rewritten(_ lyrics: String, goal: LyricWriter.Goal) async {
+        let label: String
+        switch goal {
+        case .parody: label = "Parody"
+        case .translation(let language): label = Self.nativeName(of: language)
+        }
+        await makeCover(from: project, title: "\(name(of: project)) · \(label)") { cover in
+            cover.lyrics = lyrics
+            cover.lyrics_source = ""
+            if case .translation(let language) = goal { cover.language = language }
+        }
+    }
+
+    /// "Spanish" as Spanish speakers write it: "Español".
+    static func nativeName(of language: String) -> String {
+        let english = Locale(identifier: "en")
+        guard let code = Locale.LanguageCode.isoLanguageCodes.first(where: { english.localizedString(forLanguageCode: $0.identifier) == language }) else {
+            return language
+        }
+        let native = Locale(identifier: code.identifier).localizedString(forLanguageCode: code.identifier) ?? language
+        return native.prefix(1).uppercased() + native.dropFirst()
     }
 
     // MARK: Frankensong
@@ -158,7 +186,7 @@ extension Studio {
                 remember(cover)
             }
             guard let job = await submit(JobRequest(kind: "transcribe", project: cover, source: source)) else { throw CancellationError() }
-            chains.append((job.id, cover))
+            chains.append(Chain(job: job.id, cover: cover))
         } catch {
             report(error, title: "The game of telephone stopped")
             relays.removeAll { $0.cover == id }
@@ -171,7 +199,7 @@ extension Studio {
             func end() { relays.removeAll { $0.cover == relay.cover } }
             guard let render = relay.render else {
                 // Still listening; or the recording was not heard and no take was queued.
-                if !chains.contains(where: { $0.cover.id == relay.cover }), !advancing.contains(relay.cover) { end() }
+                if !chains.contains(where: { $0.cover.id == relay.cover }) { end() }
                 continue
             }
             guard let job = jobs.first(where: { $0.id == render }) else { end(); continue }

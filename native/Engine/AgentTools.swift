@@ -165,7 +165,7 @@ struct AgentTools {
     }
 
     private func describe(_ job: Job) -> [String: Any] {
-        var summary: [String: Any] = ["job_id": job.id, "kind": job.isTranscription ? "transcription" : "take",
+        var summary: [String: Any] = ["job_id": job.id, "kind": job.isTranscription ? "transcription" : job.isSeparation ? "separation" : "take",
                                       "status": job.status, "stage": job.stage, "created_at": job.created_at]
         if job.active, let progress = job.progress { summary["progress"] = (progress * 100).rounded() / 100 }
         if !job.error.isEmpty { summary["error"] = job.error }

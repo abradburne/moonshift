@@ -66,6 +66,7 @@ import Security
     /// Opens the library, away from the main thread, and starts the runner and the agent endpoint.
     func start() async throws -> Health {
         if library == nil {
+            try lockLibrary()
             let paths = paths
             let (library, orphans) = try await Task.detached(priority: .userInitiated) {
                 let library = try Library(paths: paths)
@@ -81,6 +82,24 @@ import Security
         }
         seen = nil
         return await health()
+    }
+
+    /// Held while this copy of Moonshift has the library open; released when it quits.
+    private var libraryLock: Int32 = -1
+
+    /// One copy of Moonshift at a time may open a library. A second would take the first's
+    /// unfinished jobs for ones a crash left behind, and stop their engines.
+    private func lockLibrary() throws {
+        guard libraryLock < 0 else { return }
+        let file = root.appendingPathComponent(".runtime/library.lock")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let descriptor = Darwin.open(file.path, O_RDWR | O_CREAT | O_CLOEXEC, 0o644)
+        guard descriptor >= 0 else { throw ServiceError("The library's lock could not be opened.") }
+        guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
+            close(descriptor)
+            throw ServiceError("Another copy of Moonshift already has this library open. Quit it, then try again.")
+        }
+        libraryLock = descriptor
     }
 
     /// Changes arrive in bursts while a cover renders; the app hears about them a few times a second at most.
@@ -212,6 +231,8 @@ import Security
     func expectFollowUp(_ id: String, _ expected: Bool) { library?.expectFollowUp(id, expected) }
     func deleteJob(_ id: String) throws { try open().deleteJob(id) }
     func releaseImport(_ source: String) { library?.releaseImport(source) }
+    func saveArtwork(_ png: Data) throws -> String { try open().saveArtwork(png) }
+    func releaseArtwork(_ relative: String) { library?.releaseArtwork(relative) }
 
     /// Checks a recording can be read and is short enough, then copies it into the
     /// library away from the main thread. Returns its path there and what it is.

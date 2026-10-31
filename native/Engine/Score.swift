@@ -31,6 +31,9 @@ struct Score: Equatable {
             self.init(step: letter, alter: marks.reduce(0) { $0 + ($1 == "#" ? 1 : -1) })
         }
 
+        /// The same pitch named as a key writes it.
+        func spelled(in key: Key) -> Pitch { Pitch(name: key.noteNames[pitchClass]) ?? self }
+
         /// The pitch moved by a number of letters and semitones, spelled from its new letter.
         func moved(steps: Int, semitones: Int) -> Pitch {
             var moved = Pitch(step: step + steps, alter: 0)
@@ -93,6 +96,13 @@ struct Score: Equatable {
         }
 
         var text: String { tonic.name + mode }
+        /// Names for the twelve notes as this key writes them: flats in a flat key, sharps in a
+        /// sharp one, and the usual mix where the key has neither.
+        var noteNames: [String] {
+            if (0..<7).contains(where: { alteration(of: $0) < 0 }) { return ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"] }
+            if (0..<7).contains(where: { alteration(of: $0) > 0 }) { return ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"] }
+            return ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
+        }
         var isMajor: Bool { mode == "" }
         var isMinor: Bool { mode == "m" }
         /// The major key with the same notes: itself, or a minor key's third.
@@ -559,6 +569,19 @@ struct ChordSymbol: Equatable {
 
     var text: String { root.name + suffix + (bass.map { "/" + $0.name } ?? "") }
 
+    /// The pitch classes the chord sounds, or just its root and bass for a quality not known.
+    var pitchClasses: Set<Int> {
+        let intervals = Self.qualities.first { $0.suffix == suffix }?.intervals ?? [7]
+        return Set([root.pitchClass] + intervals.map { (root.pitchClass + $0) % 12 } + (bass.map { [$0.pitchClass] } ?? []))
+    }
+
+    func spelled(in key: Score.Key) -> ChordSymbol {
+        var chord = self
+        chord.root = root.spelled(in: key)
+        chord.bass = bass?.spelled(in: key)
+        return chord
+    }
+
     /// The chord moved by a number of letters and semitones.
     func moved(steps: Int, semitones: Int) -> ChordSymbol {
         var chord = self
@@ -675,17 +698,13 @@ extension Score {
 
     /// This melody under another song's chords: each section takes the chords of the
     /// other's section of the same name (verse from verse, chorus from chorus), or of the
-    /// one in the same place, moved into this key. The chords follow the bars, not the clock.
+    /// one in the same place. The chords follow the bars, not the clock, and are all moved
+    /// together, to the key that best fits the notes sung over them, whatever the keys are
+    /// labelled: a transcription can name the wrong one. One key throughout, so nothing wanders.
     func borrowingChords(from other: Score) throws -> Score {
         guard let source = other.voices.max(by: { $0.chords.count < $1.chords.count }), !source.chords.isEmpty else {
             throw ServiceError("That song's score has no chords to borrow. Keep its melody and harmony, then listen to it again.")
         }
-        // Their relative major onto ours, so chords from a minor song stay in the scale of a major melody.
-        let here = keys[0].value.relativeMajor, there = other.keys[0].value.relativeMajor
-        let steps = ((here.letter - there.letter) % 7 + 7) % 7
-        let semitones = ((here.pitchClass - there.pitchClass) % 12 + 12) % 12
-        func moved(_ text: String) -> String { ChordSymbol(text)?.moved(steps: steps, semitones: semitones).text ?? text }
-
         // Each of their bars' chords, as fractions of the bar, with the chord already sounding at its start.
         let theirBars = try other.bars()
         let chords = source.chords.sorted { $0.start < $1.start }
@@ -705,26 +724,180 @@ extension Score {
         }
         let theirSections = try other.sectionBars()
 
-        let ourBars = try bars()
-        var laid: [Timed<String>] = [], seen: [String: Int] = [:]
-        for (position, section) in try sectionBars().enumerated() {
+        // Their chords laid over our sections, as written in their key.
+        let ourBars = try bars(), ourSections = try sectionBars()
+        var laid: [[Timed<String>]] = [], seen: [String: Int] = [:]
+        for (position, section) in ourSections.enumerated() {
             let name = section.name.lowercased()
             let named = theirSections.filter { $0.name.lowercased() == name }
             let occurrence = seen[name, default: 0]
             seen[name] = occurrence + 1
             let from = named.isEmpty ? theirSections[position % theirSections.count] : named[occurrence % named.count]
+            var placed: [Timed<String>] = []
             for (offset, bar) in section.bars.enumerated() {
                 let target = ourBars[bar]
                 for chord in barChords[from.bars.lowerBound + offset % from.bars.count] {
                     let time = target.start + min(target.length - 1, Int((chord.offset * Double(target.length)).rounded()))
-                    if laid.last?.start != time { laid.append(Timed(start: time, value: moved(chord.text))) }
+                    if placed.last?.start != time { placed.append(Timed(start: time, value: chord.text)) }
                 }
             }
+            laid.append(placed)
         }
+
+        // How much of the melody under each section's chords is a chord tone, for each move of the chords.
+        let melody = voices[vocal].notes.filter { $0.pitch != nil }
+        let flat = laid.flatMap { $0 }
+        var position = 0
+        let scores: [[(hit: Int, total: Int)]] = laid.map { placed in
+            var tally = Array(repeating: (hit: 0, total: 0), count: 12)
+            for chord in placed {
+                let end = position + 1 < flat.count ? flat[position + 1].start : length
+                position += 1
+                guard let symbol = ChordSymbol(chord.value) else { continue }
+                let tones = symbol.pitchClasses
+                for note in melody where note.end > chord.start && note.start < end {
+                    let overlap = min(note.end, end) - max(note.start, chord.start)
+                    for shift in 0..<12 {
+                        tally[shift].total += overlap
+                        if tones.contains((note.pitch!.pitchClass - shift + 12) % 12) { tally[shift].hit += overlap }
+                    }
+                }
+            }
+            return tally
+        }
+        func fit(_ tally: [(hit: Int, total: Int)], _ shift: Int) -> Double {
+            tally[shift].total == 0 ? 0 : Double(tally[shift].hit) / Double(tally[shift].total)
+        }
+        // The keys as labelled break near ties: their relative majors lined up.
+        let here = keys[0].value.relativeMajor, there = other.keys[0].value.relativeMajor
+        let labelled = ((here.pitchClass - there.pitchClass) % 12 + 12) % 12
+        let whole = (0..<12).map { shift in
+            scores.reduce((hit: 0, total: 0)) { ($0.hit + $1[shift].hit, $0.total + $1[shift].total) }
+        }
+        let fits = (0..<12).map { fit(whole, $0) }
+        let best = fits.indices.max { fits[$0] < fits[$1] } ?? labelled
+        let song = fits[labelled] >= fits[best] - 0.03 ? labelled : best
+
         var result = self
         for index in result.voices.indices { result.voices[index].chords = [] }
-        result.voices[vocal].chords = laid
+        for (section, placed) in laid.enumerated() {
+            // Named as the melody's key there writes its notes.
+            let key = key(at: ourBars[ourSections[section].bars.lowerBound].start)
+            result.voices[vocal].chords += placed.map { chord in
+                Timed(start: chord.start, value: ChordSymbol(chord.value)?.moved(steps: 0, semitones: song).spelled(in: key).text ?? chord.value)
+            }
+        }
         return result
+    }
+
+    // MARK: Arranging
+
+    /// One stretch of a new arrangement: a run of this score's bars, and what plays in it.
+    struct Part: Equatable {
+        enum Lead: Equatable {
+            /// The voice sings as written.
+            case sung
+            /// The voice rests; the instrument plays the sung melody instead, as a hook.
+            case hook
+            /// Voice and instrument rest: only the chords are left, for a breakdown.
+            case bare
+        }
+        var name: String
+        var bars: Range<Int>
+        var lead: Lead
+        /// The section it was taken from, for its words.
+        var source: Int?
+    }
+
+    /// The parts laid end to end: each keeps the time signatures, keys and chords of the
+    /// bars it was copied from.
+    func arranged(_ parts: [Part]) throws -> Score {
+        let bars = try bars()
+        var result = self
+        result.meters = []; result.keys = []; result.sections = []
+        for index in result.voices.indices { result.voices[index].notes = []; result.voices[index].chords = [] }
+        let instrument = voices.indices.first { $0 != vocal }
+        var cursor = 0
+        for part in parts where !part.bars.isEmpty {
+            let start = bars[part.bars.lowerBound].start, end = bars[part.bars.upperBound - 1].end
+            let shift = cursor - start
+            Reader.record(&result.meters, Timed(start: cursor, value: meter(at: start)))
+            for change in meters where change.start > start && change.start < end { Reader.record(&result.meters, Timed(start: change.start + shift, value: change.value)) }
+            Reader.record(&result.keys, Timed(start: cursor, value: key(at: start)))
+            for change in keys where change.start > start && change.start < end { Reader.record(&result.keys, Timed(start: change.start + shift, value: change.value)) }
+            result.sections.append(Timed(start: cursor, value: part.name))
+            for index in voices.indices {
+                var source = voices[index].notes
+                if index == vocal, part.lead != .sung { source = [] }
+                if index == instrument, part.lead == .hook { source = voices[vocal].notes }
+                if index == instrument, part.lead == .bare { source = [] }
+                result.voices[index].notes += Self.clipped(source, from: start, to: end).map { note in
+                    var moved = note
+                    moved.start += shift
+                    return moved
+                }
+                // The chords in these bars, and the one already sounding where they begin.
+                let chords = voices[index].chords
+                var copied = chords.filter { $0.start >= start && $0.start < end }
+                if copied.first?.start != start, let sounding = chords.last(where: { $0.start < start }) {
+                    copied.insert(Timed(start: start, value: sounding.value), at: 0)
+                }
+                result.voices[index].chords += copied.map { Timed(start: $0.start + shift, value: $0.value) }
+            }
+            cursor += end - start
+        }
+        if result.meters.isEmpty { result.meters = [meters[0]] }
+        if result.keys.isEmpty { result.keys = [keys[0]] }
+        result.length = cursor
+        return result
+    }
+
+    /// Notes cut to a stretch of time: a note held across either edge keeps only its part within.
+    private static func clipped(_ notes: [Note], from start: Int, to end: Int) -> [Note] {
+        notes.compactMap { note in
+            guard note.end > start, note.start < end else { return nil }
+            let from = max(note.start, start), to = min(note.end, end)
+            return Note(start: from, length: to - from, pitch: note.pitch, tie: note.tie && to == note.end && note.end < end)
+        }
+    }
+
+    /// The song as an extended remix: a long instrumental intro on the chorus (its chords,
+    /// then its melody as a hook), the song, a breakdown and a build after the second
+    /// chorus, the chorus once more, and the intro in reverse to end. Each part says which
+    /// section it came from, for its words.
+    func extendedRemixParts() throws -> [Part] {
+        let sections = try sectionBars(), allBars = try bars()
+        let names = sections.map { $0.name.lowercased() }
+        let sung: [Bool] = sections.map { section in
+            let start = allBars[section.bars.lowerBound].start, end = allBars[section.bars.upperBound - 1].end
+            return voices[vocal].notes.contains { $0.pitch != nil && $0.start >= start && $0.start < end }
+        }
+        // The chorus: so named, or the section that comes back most, or the longest that is sung.
+        let choruses = names.indices.filter { ["chorus", "hook", "refrain"].contains(where: names[$0].hasPrefix) && sung[$0] }
+        let repeated = names.indices.filter { index in sung[index] && names.filter { $0 == names[index] }.count > 1 }
+        guard let chorus = choruses.first ?? repeated.first ?? sections.indices.filter({ sung[$0] }).max(by: { sections[$0].bars.count < sections[$1].bars.count }) else {
+            throw ServiceError("This score has no sung sections to remix.")
+        }
+        let hook = sections[chorus].bars
+        func opening(_ count: Int) -> Range<Int> { hook.lowerBound..<min(hook.upperBound, hook.lowerBound + count) }
+
+        var parts = [Part(name: "intro", bars: opening(8), lead: .bare, source: nil),
+                     Part(name: "theme", bars: opening(8), lead: .hook, source: nil)]
+        let body = sections.indices.filter { sung[$0] && !["intro", "outro", "silence", "instrumental", "inst", ""].contains(names[$0]) }
+        let chorusAt = body.filter { names[$0] == names[chorus] }
+        let breakAfter = chorusAt.count >= 2 ? chorusAt[1] : chorusAt.first ?? body.last ?? chorus
+        for index in body {
+            parts.append(Part(name: sections[index].name, bars: sections[index].bars, lead: .sung, source: index))
+            if index == breakAfter {
+                parts.append(Part(name: "breakdown", bars: opening(8), lead: .bare, source: nil))
+                parts.append(Part(name: "build", bars: opening(4), lead: .hook, source: nil))
+                parts.append(Part(name: sections[chorus].name, bars: hook, lead: .sung, source: chorus))
+            }
+        }
+        parts.append(Part(name: sections[chorus].name, bars: hook, lead: .sung, source: chorus))
+        parts.append(Part(name: "outro", bars: opening(8), lead: .hook, source: nil))
+        parts.append(Part(name: "fade", bars: opening(8), lead: .bare, source: nil))
+        return parts
     }
 
     // MARK: From text to text
@@ -735,6 +908,35 @@ extension Score {
     static func waltz(_ abc: String) throws -> String {
         let score = try Score(abc), waltz = try score.waltz()
         return MusicRender.retime(waltz.abc, Double(waltz.length) / Double(score.length))
+    }
+
+    /// An extended remix of a score, and its lyrics rearranged to match: each sung part
+    /// takes the words of the section it came from, under that section's label.
+    static func extendedRemix(_ abc: String, lyrics: String) throws -> (abc: String, lyrics: String) {
+        let score = try Score(abc)
+        let parts = try score.extendedRemixParts()
+        let remix = try score.arranged(parts)
+        // The words each section of the original sings, found the way a take finds them.
+        guard let fit = LyricFit(lyrics: lyrics, score: abc) else { return (remix.abc, lyrics) }
+        let sections = try score.sectionBars()
+        var occurrence: [String: Int] = [:]
+        let order = sections.map { section -> Int in
+            let name = section.name.lowercased()
+            defer { occurrence[name, default: 0] += 1 }
+            return occurrence[name, default: 0]
+        }
+        func words(_ index: Int) -> [String] {
+            let name = sections[index].name.lowercased()
+            let matches = fit.sections.indices.filter { fit.sections[$0].name == name }
+            guard order[index] < matches.count else { return [] }
+            return Array(fit.lines[fit.sections[matches[order[index]]].lines])
+        }
+        let verses = parts.compactMap { part -> String? in
+            guard part.lead == .sung, let source = part.source else { return nil }
+            let lines = words(source)
+            return lines.isEmpty ? nil : (["[" + LyricFit.Section.titled(part.name) + "]"] + lines).joined(separator: "\n")
+        }
+        return (remix.abc, verses.isEmpty ? lyrics : verses.joined(separator: "\n\n"))
     }
 
     static func frankensong(melody: String, chords: String) throws -> String {

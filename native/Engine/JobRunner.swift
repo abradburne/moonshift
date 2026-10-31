@@ -114,9 +114,12 @@ final class JobRunner: @unchecked Sendable {
             }
             let log = FileHandle.create(library.folder(of: id).appendingPathComponent("worker.log"))
             defer { try? log?.close() }
-            let result = kind == "transcribe"
-                ? try transcribe(id, request: request, limit: limit, log: log)
-                : try MusicRender(runner: self, id: id, request: request, limit: limit, log: log).run()
+            let result: JobResult
+            switch kind {
+            case "transcribe": result = try transcribe(id, request: request, limit: limit, log: log)
+            case "separate": result = try separate(id, limit: limit, log: log)
+            default: result = try MusicRender(runner: self, id: id, request: request, limit: limit, log: log).run()
+            }
             library.update(id, status: "complete") { $0.stage = "Complete"; $0.result = result; $0.finished_at = timestamp() }
         } catch {
             if let job = try? library.job(id), job.active {
@@ -224,21 +227,41 @@ final class JobRunner: @unchecked Sendable {
 
     /// SheetSage2 runs in its own Python environment; it reports progress as `STUDIO_EVENT` lines.
     private func transcribe(_ id: String, request: JobRequest, limit: Double, log: FileHandle?) throws -> JobResult {
+        let data = try python(id, module: "studio.covers", limit: limit, log: log)
+        return try JSONDecoder().decode(JobResult.self, from: data)
+    }
+
+    /// Hybrid Demucs, in the same environment, splits a take into its instrumental and its vocals.
+    private func separate(_ id: String, limit: Double, log: FileHandle?) throws -> JobResult {
+        let data = try python(id, module: "studio.separate", limit: limit, log: log)
+        let written = try JSONDecoder().decode([String: String].self, from: data)
+        var tracks: [AudioTrack] = []
+        for (name, title) in [("instrumental", "Instrumental"), ("vocals", "A cappella")] {
+            guard let relative = written[name] else { throw ServiceError("The separation left no \(title.lowercased()).") }
+            let wav = try library.resolve(relative)
+            let flac = wav.deletingPathExtension().appendingPathExtension("flac")
+            let audio = try MusicRender.finish(wav, lossless: flac)
+            tracks.append(AudioTrack(name: title, audio: relative, flac: library.relative(flac), duration: audio.duration,
+                                     waveform: audio.waveform, seed: 0, abc: "", truncated: false))
+        }
+        return JobResult(tracks: tracks)
+    }
+
+    /// Runs one of the Python helpers on a job's folder, and returns the `output.json` it leaves.
+    private func python(_ id: String, module: String, limit: Double, log: FileHandle?) throws -> Data {
         let folder = library.folder(of: id)
         guard FileManager.default.isExecutableFile(atPath: paths.coversPython.path) else {
             throw ServiceError("The local engines are not installed yet. Install them in Settings.")
         }
         try FileManager.default.createDirectory(at: paths.temporary, withIntermediateDirectories: true)
-        let code = try launch(id, paths.coversPython, ["-m", "studio.covers", folder.path], limit: limit, watchProgress: false, log: log) { line, beat in
+        let code = try launch(id, paths.coversPython, ["-m", module, folder.path], limit: limit, watchProgress: false, log: log) { line, beat in
             guard line.hasPrefix("STUDIO_EVENT "), let event = try? JSONSerialization.jsonObject(with: Data(line.dropFirst(13).utf8)) as? [String: Any] else { return }
             beat()
             apply(event, to: id)
         }
         guard (try? library.job(id))?.active == true else { throw CancellationError() }
         let output = folder.appendingPathComponent("output.json")
-        if code == 0, let data = FileManager.default.contents(atPath: output.path) {
-            return try JSONDecoder().decode(JobResult.self, from: data)
-        }
+        if code == 0, let data = FileManager.default.contents(atPath: output.path) { return data }
         let failure = FileManager.default.contents(atPath: folder.appendingPathComponent("error.json").path)
             .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["error"] as? String
         throw ServiceError(failure ?? "The engine exited unexpectedly.")

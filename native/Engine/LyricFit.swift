@@ -165,7 +165,11 @@ struct LyricFit: Equatable {
 
     /// A close count of sung syllables. Words in parentheses are backing vocals
     /// and are left out; kana, kanji and hangul count one each.
-    static func syllables(_ text: String) -> Int {
+    /// `language` names the lyrics' language in English. Only English drops a silent final e;
+    /// a Japanese kanji is counted as the two morae most of them are sung on.
+    static func syllables(_ text: String, language: String = "English") -> Int {
+        let english = language.lowercased().hasPrefix("english")
+        let kanji = language.lowercased().hasPrefix("japanese") ? 2 : 1
         let sung = text.replacingPattern(#"\([^)]*\)"#, with: " ")
         let smallKana = Set("ぁぃぅぇぉゃゅょゎゕゖァィゥェォャュョヮヵヶ".unicodeScalars)
         var count = 0
@@ -174,18 +178,19 @@ struct LyricFit: Equatable {
             for scalar in word.unicodeScalars {
                 switch scalar.value {
                 case 0x3040...0x30FF: if !smallKana.contains(scalar), scalar != "・" { count += 1 }
-                case 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xAC00...0xD7AF: count += 1
+                case 0x3400...0x4DBF, 0x4E00...0x9FFF: count += kanji
+                case 0xAC00...0xD7AF: count += 1
                 default:
                     if CharacterSet.letters.contains(scalar) { latin.unicodeScalars.append(scalar) }
                     else if CharacterSet.decimalDigits.contains(scalar) { digits = true }
                 }
             }
-            count += latin.isEmpty ? (digits ? 1 : 0) : latinSyllables(latin.lowercased())
+            count += latin.isEmpty ? (digits ? 1 : 0) : latinSyllables(latin.lowercased(), english: english)
         }
         return count
     }
 
-    private static func latinSyllables(_ word: String) -> Int {
+    private static func latinSyllables(_ word: String, english: Bool) -> Int {
         let vowels = Set("aeiouyàáâãäåæèéêëìíîïòóôõöøùúûüÿœ")
         var groups = 0, previous = false
         for character in word {
@@ -194,7 +199,7 @@ struct LyricFit: Equatable {
             previous = vowel
         }
         // A silent final e, as in "make" or "close", but not "little".
-        if groups > 1, word.hasSuffix("e"), !word.hasSuffix("le"), !word.hasSuffix("ee") { groups -= 1 }
+        if english, groups > 1, word.hasSuffix("e"), !word.hasSuffix("le"), !word.hasSuffix("ee") { groups -= 1 }
         return max(1, groups)
     }
 

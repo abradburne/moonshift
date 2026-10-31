@@ -38,12 +38,17 @@ struct CreateStep: View {
 
     private var summary: some View {
         VStack(alignment: .leading, spacing: 18) {
-            TextField("Cover name", text: $studio.project.title).font(.title2.weight(.semibold)).textFieldStyle(.plain)
-            HStack(spacing: 14) {
-                facet(symbol: "moon.fill", tint: Theme.cool, label: "Song", value: studio.project.songLabel.isEmpty ? "None yet" : studio.project.songLabel)
-                Image(systemName: "arrow.right").foregroundStyle(.tertiary)
-                facet(symbol: "moon.fill", tint: Theme.accent, label: studio.project.keepsHarmony ? "Melody and harmony" : "Melody",
-                      value: studio.project.cover_preset.isEmpty ? "Custom style" : studio.project.cover_preset)
+            HStack(alignment: .top, spacing: 18) {
+                ArtworkWell(studio: studio, size: 92)
+                VStack(alignment: .leading, spacing: 16) {
+                    TextField("Cover name", text: $studio.project.title).font(.title2.weight(.semibold)).textFieldStyle(.plain)
+                    HStack(spacing: 14) {
+                        facet(symbol: "moon.fill", tint: Theme.cool, label: "Song", value: studio.project.songLabel.isEmpty ? "None yet" : studio.project.songLabel)
+                        Image(systemName: "arrow.right").foregroundStyle(.tertiary)
+                        facet(symbol: "moon.fill", tint: Theme.accent, label: studio.project.keepsHarmony ? "Melody and harmony" : "Melody",
+                              value: studio.project.cover_preset.isEmpty ? "Custom style" : studio.project.cover_preset)
+                    }
+                }
             }
             Divider().opacity(0.6)
             Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 16, verticalSpacing: 12) {
@@ -183,7 +188,14 @@ struct CreateStep: View {
     @ViewBuilder private var takes: some View {
         if !studio.takes.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
-                SectionTitle("Takes")
+                SectionTitle("Takes") {
+                    let fresh = studio.newTracks
+                    if fresh.count > 1 {
+                        Button { studio.playAll(fresh) } label: { Label("Play \(fresh.count) New Takes", systemImage: "play.square.stack") }
+                            .buttonStyle(.quiet).controlSize(.small)
+                            .help("Play the takes you have not heard yet, one after another")
+                    }
+                }
                 ForEach(studio.takes) { job in
                     ForEach(job.tracks) { track in TakeCard(studio: studio, job: job, track: track) }
                 }
@@ -318,6 +330,7 @@ private struct TakeCard: View {
     var track: AudioTrack
     @State private var confirmingDelete = false
     @State private var telephone = false
+    @State private var video = false
 
     private var isCurrent: Bool { studio.player.source == track.audio }
     private var snapshot: Project { job.request.project }
@@ -363,6 +376,10 @@ private struct TakeCard: View {
                         Button("Render Again in 8-bit", systemImage: "waveform.badge.plus") { Task { await studio.rerender(track, of: job, at: .high) } }
                             .disabled(studio.locked || studio.health?.ready(.high) != true)
                     }
+                    Button("Make Instrumental", systemImage: "music.mic") { Task { await studio.separate(track, of: job) } }
+                        .disabled(studio.separation(of: track, in: job) != nil || studio.health?.transcriptionReady != true)
+                    Button("Make Lyric Video…", systemImage: "play.rectangle") { video = true }
+                        .disabled(!snapshot.hasWords || studio.health?.transcriptionReady != true)
                     Button("Play Telephone…", systemImage: "phone.arrow.right") { telephone = true }
                         .disabled(studio.health?.transcriptionReady != true)
                     Divider()
@@ -379,9 +396,11 @@ private struct TakeCard: View {
             if track.truncated {
                 Callout(text: "This take reached its length limit. Choose a longer length to hear the whole song.", symbol: "scissors")
             }
+            if let split = studio.separation(of: track, in: job) { StemsRow(studio: studio, split: split, title: snapshot.title) }
         }
         .card(padding: 16)
         .sheet(isPresented: $telephone) { TelephoneSheet(studio: studio, job: job, track: track) }
+        .sheet(isPresented: $video) { LyricVideoSheet(studio: studio, job: job, track: track) }
         .confirmationDialog("Delete this take?", isPresented: $confirmingDelete) {
             Button("Delete Take", role: .destructive) { Task { await studio.delete(job) } }
         } message: {
@@ -397,6 +416,53 @@ private struct TakeCard: View {
         if let created = job.created { parts.append(created.friendly) }
         parts.append("Seed \(track.seed)")
         return parts.joined(separator: " · ")
+    }
+}
+
+/// A take's instrumental and a cappella, or the separation making them.
+private struct StemsRow: View {
+    var studio: Studio
+    var split: Job
+    var title: String
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if split.active {
+                ProgressView().controlSize(.small)
+                Text(split.status == "queued" ? "Waiting to separate" : split.stage.isEmpty ? "Separating" : split.stage)
+                    .font(.caption).foregroundStyle(.secondary)
+                if let progress = split.progress, split.status == "running" {
+                    ProgressView(value: min(1, max(0, progress))).tint(Theme.accent).frame(maxWidth: 160)
+                }
+                Spacer()
+                Button("Cancel") { Task { await studio.cancel(split) } }.buttonStyle(.quiet).controlSize(.small)
+            } else {
+                ForEach(split.tracks) { stem in
+                    let current = studio.player.source == stem.audio && studio.player.playing
+                    Button { studio.toggle(stem, title: "\(title) · \(stem.name)") } label: {
+                        Label(stem.name, systemImage: current ? "pause.fill" : "play.fill")
+                    }
+                    .buttonStyle(.quiet).controlSize(.small)
+                    .contextMenu {
+                        Button("Export WAV…") { studio.export(stem, of: split, lossless: false) }
+                        if stem.flac != nil { Button("Export FLAC…") { studio.export(stem, of: split, lossless: true) } }
+                        Button("Show in Finder") { studio.reveal(stem) }
+                    }
+                }
+                Spacer()
+                Menu {
+                    ForEach(split.tracks) { stem in
+                        Button("Export \(stem.name) WAV…") { studio.export(stem, of: split, lossless: false) }
+                        if stem.flac != nil { Button("Export \(stem.name) FLAC…") { studio.export(stem, of: split, lossless: true) } }
+                    }
+                    Divider()
+                    Button("Delete Instrumental and A Cappella", role: .destructive) { Task { await studio.delete(split) } }
+                } label: { Image(systemName: "square.and.arrow.up") }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .help("Export the instrumental or the a cappella")
+            }
+        }
+        .padding(.top, 2)
     }
 }
 
@@ -463,6 +529,7 @@ private struct LyricFitSection: View {
 private struct ScoreSection: View {
     @Bindable var studio: Studio
     @AppStorage("ScoreExpanded") private var expanded = false
+    @State private var confirmingOriginal = false
 
     private var listening: Bool { studio.activeJob?.isTranscription == true }
 
@@ -507,13 +574,19 @@ private struct ScoreSection: View {
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 8)
                         if studio.project.hasEditedScore {
-                            Button("Use Original Score") { studio.editScore("") }.buttonStyle(.quiet).disabled(studio.locked)
+                            Button("Use Original Score") { confirmingOriginal = true }.buttonStyle(.quiet).disabled(studio.locked)
                         }
                     }
                 }
             }
         }
         .card(padding: 16)
+        // A remix lives in its score; going back to the original undoes it.
+        .confirmationDialog("Go back to the original score?", isPresented: $confirmingOriginal) {
+            Button("Use Original Score", role: .destructive) { studio.editScore("") }
+        } message: {
+            Text("This cover's own score, such as a waltz, a mood flip or a Frankensong, is replaced by the one heard in the song. A take made from it can bring it back with Reuse Seed and Settings.")
+        }
     }
 
     private var summary: String {

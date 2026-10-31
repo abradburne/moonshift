@@ -44,11 +44,78 @@ import SwiftUI
                 if await studio.installer.install(.engines(.standard), installingTools: true) { await studio.installFinished() }
             case "queue":
                 studio.showingQueue = true
-            case "minor", "waltz", "frankensong":
+            case "artwork":
+                // Gives the open cover the app's logo for a moment, then puts back what it had.
+                let had = studio.project.artwork
+                await studio.setArtwork(URL(fileURLWithPath: "docs/images/logo.png"))
+                studio.step = .create
+                await settle(1.5)
+                capture(scene)
+                let set = studio.project.artwork
+                studio.project.artwork = had
+                await studio.save()
+                if set != had { studio.service.releaseArtwork(set) }
+                continue
+            case "parody":
+                // Writes a parody on this Mac and opens it as a cover, then deletes it again.
+                UserDefaults.standard.set(true, forKey: "ScoreExpanded")
+                let before = studio.project.id
+                do {
+                    let written = try await LyricWriter.rewrite(studio.project.lyrics, title: studio.name(of: studio.project),
+                                                                goal: .parody("a cat at war with the vacuum cleaner")) { _ in }
+                    print("parody: \(written.loose) loose lines, \(written.kept) sections kept")
+                    await studio.rewritten(written.lyrics, goal: .parody("a cat at war with the vacuum cleaner"))
+                    studio.step = .song
+                } catch { print("parody failed: \(error.localizedDescription)") }
+                await settle(2)
+                capture(scene)
+                if studio.project.id != before {
+                    await studio.save()
+                    if !studio.project.id.isEmpty { await studio.delete(studio.project) }
+                }
+                continue
+            case "video":
+                // Exports a lyric video of the newest take that has words, separating its vocals if needed.
+                guard let cover = studio.projects.first(where: { project in studio.jobs.contains { $0.isGeneration && $0.request.project.id == project.id && !$0.tracks.isEmpty && $0.request.project.hasWords } }) else { continue }
+                await studio.open(cover)
+                guard let job = studio.takes.first, let track = job.tracks.first else { continue }
+                let existed = studio.separation(of: track, in: job) != nil
+                let output = URL(fileURLWithPath: folder).appendingPathComponent("video.mp4")
+                let started = Date()
+                do {
+                    try await studio.lyricVideo(of: track, in: job, format: .landscape, to: output, isCancelled: { false }) { print("video: \($0.stage) \($0.fraction.map { String(format: "%.0f%%", $0 * 100) } ?? "")") }
+                    print("video: written in \(Int(Date().timeIntervalSince(started))) s")
+                } catch { print("video failed: \(error.localizedDescription)") }
+                studio.step = .create
+                await settle(1)
+                capture(scene)
+                if !existed, let split = studio.separation(of: track, in: job) { await studio.delete(split) }
+                continue
+            case "nightshift":
+                // Queues a night shift of two styles on a cover that has been listened to, then cancels and removes it.
+                guard let cover = studio.projects.first(where: { studio.transcription(of: $0.cover_source) != nil && $0.hasWords && $0.hasStyle }) else { continue }
+                await studio.open(cover)
+                let before = Set(studio.jobs.map(\.id))
+                let styles = Array(studio.presets.presets.shuffled().prefix(2))
+                await studio.nightShift(styles)
+                await settle(1)
+                await studio.refresh()
+                let queued = studio.jobs.filter { !before.contains($0.id) }
+                print("nightshift: asked \(styles.map(\.name)), queued \(queued.map { "\($0.request.project.cover_preset) (\($0.status))" })")
+                studio.showingQueue = true
+                await settle(1)
+                capture(scene)
+                for job in queued { await studio.cancel(job) }
+                await settle(1.5)
+                await studio.refresh()
+                for job in queued { if let done = studio.jobs.first(where: { $0.id == job.id }) { await studio.delete(done) } }
+                continue
+            case "minor", "waltz", "frankensong", "extended":
                 // Makes the remix, shows it with its score open, then deletes it again.
                 UserDefaults.standard.set(true, forKey: "ScoreExpanded")
                 let before = studio.project.id
-                if scene == "minor" { await studio.remix(.mood) }
+                if scene == "extended", let pop = Studio.RemixFlavour.all.first { await studio.extendedRemix(pop) }
+                else if scene == "minor" { await studio.remix(.mood) }
                 else if scene == "waltz" { await studio.remix(.waltz) }
                 else if let tune = studio.heardCovers.first, let harmony = studio.chordCovers.first(where: { $0.id != tune.id && $0.cover_source != tune.cover_source }) {
                     await studio.frankensong(melody: tune, chords: harmony, lyrics: tune)

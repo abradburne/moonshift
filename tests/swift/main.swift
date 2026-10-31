@@ -546,6 +546,141 @@ await test("a melody borrows another song's chords, section by section, in its o
     let sung = { (score: Score) in score.voices[0].notes.enumerated().filter { $0.offset == 0 || !score.voices[0].notes[$0.offset - 1].tie }.compactMap(\.element.pitch?.midi) }
     check(sung(mixed) == sung(try Score(melody)))
     checkThrows({ _ = try Score.frankensong(melody: melody, chords: melody) }, containing: "no chords")
+
+    // A chord song whose key is labelled wrong: its chords are in D, not C. They are moved by
+    // what fits the melody sung over them, not by the labels.
+    let tune = "X:1\nM:4/4\nL:1/4\nK:C\n% verse\nV: Vocal\nCEGE|FACA|GBdB|cGEC|"
+    let mislabelled = "X:1\nM:4/4\nL:1/4\nK:C\n% verse\nV: Vocal\n\"D\"z4|\"G\"z4|\"A\"z4|\"D\"z4|"
+    let fitted = try Score(Score.frankensong(melody: tune, chords: mislabelled))
+    check(fitted.voices[0].chords.map(\.value) == ["C", "F", "G", "C"], "\(fitted.voices[0].chords.map(\.value))")
+    // Named as the key writes them: B flat in a flat key, not A sharp.
+    let flat = try Score(Score.frankensong(melody: "X:1\nM:4/4\nL:1/4\nK:F\nV: Vocal\nFAcA|_BdfB|", chords: "X:1\nM:4/4\nL:1/4\nK:G\nV: Vocal\n\"G\"z4|\"C\"z4|"))
+    check(flat.voices[0].chords.map(\.value) == ["F", "Bb"], "\(flat.voices[0].chords.map(\.value))")
+}
+
+await test("an extended remix rearranges the song and its words") {
+    let abc = """
+    X:1
+    M:4/4
+    L:1/4
+    Q:1/4=120
+    V: Vocal
+    V: Ins
+    K:C
+    % intro
+    V: Vocal
+    Z|
+    V: Ins
+    CEGc|
+    % verse
+    V: Vocal
+    "C"CDEF|"G"GABc|
+    V: Ins
+    Z2|
+    % chorus
+    V: Vocal
+    "F"cBAG|"C"FEDC|
+    V: Ins
+    Z2|
+    % verse
+    V: Vocal
+    "C"EEEE|"G"DDDD|
+    V: Ins
+    Z2|
+    % chorus
+    V: Vocal
+    "F"cBAG|"C"FEDC|
+    V: Ins
+    Z2|
+    """
+    let lyrics = "[Verse]\nOne two three four\nFive six seven eight\n\n[Chorus]\nLa la la la\nLa la la la\n\n[Verse]\nSecond verse words here\nAnd here are more of them\n\n[Chorus]\nLa la la la\nLa la la la"
+    let parts = try Score(abc).extendedRemixParts()
+    check(parts.map(\.name) == ["intro", "theme", "verse", "chorus", "verse", "chorus", "breakdown", "build", "chorus", "chorus", "outro", "fade"], "\(parts.map(\.name))")
+    let remix = try Score.extendedRemix(abc, lyrics: lyrics)
+    let score = try Score(remix.abc)
+    // Twelve parts of two bars each: the chorus is only two bars long.
+    check(score.length == 4 * 24, "\(score.length)")
+    // The intro and breakdown rest; the theme plays the chorus melody on the instrument.
+    let sung = score.voices[score.vocal].notes.filter { $0.pitch != nil }
+    check(!sung.contains { $0.start < 16 } && sung.count == 6 * 8)
+    let hook = score.voices[1].notes.filter { $0.pitch != nil && $0.start >= 8 && $0.start < 16 }.compactMap { $0.pitch?.midi }
+    check(hook == [72, 71, 69, 67, 65, 64, 62, 60], "\(hook)")
+    check(score.voices[score.vocal].chords.first.map { ($0.start, $0.value) }.map { $0 == (0, "F") } == true)
+    // Each sung section has its words, and the extra choruses repeat the chorus.
+    check(LyricFit.lines(of: remix.lyrics).lines.count == 12)
+    check(remix.lyrics.components(separatedBy: "[Chorus]").count - 1 == 4)
+    check(LyricFit(lyrics: remix.lyrics, score: remix.abc)?.problems.isEmpty == true)
+}
+
+// MARK: Instrumentals, artwork and lyric videos
+
+await test("a take is separated once, after its own song's jobs") {
+    let library = try temporaryLibrary()
+    let take = try imported(library, "take.wav")
+    let cover = try library.save(song())
+    checkThrows({ try library.createJob(JobRequest(kind: "separate", project: cover, source: take)) }, containing: "take to separate")
+    let split = try library.createJob(JobRequest(kind: "separate", project: cover, source: take, resumeFrom: UUID().uuidString.lowercased()))
+    check(split.isSeparation && split.status == "queued" && split.estimate?.engine_label == "Separation · CPU")
+    check(try library.createJob(JobRequest(kind: "separate", project: cover, source: take, resumeFrom: UUID().uuidString.lowercased())).id == split.id)
+    checkThrows({ try library.createJob(JobRequest(kind: "separate", project: cover, source: "../outside.wav", resumeFrom: "x")) }, containing: "not found")
+    // It belongs to the cover's song, not to the take's file.
+    check(split.song == "cover:" + cover.id)
+}
+
+await test("syllables are counted for the lyrics' language") {
+    check(LyricFit.syllables("the noche") == 2 && LyricFit.syllables("the noche", language: "Spanish") == 3)
+    check(LyricFit.syllables("君の血", language: "Japanese") == 5 && LyricFit.syllables("君の血") == 3)
+}
+
+await test("lyric lines are timed by the score, then moved to the singing") {
+    let score = "X:1\nM:4/4\nL:1/4\nQ:1/4=60\nK:C\n% verse\nV: Vocal\nCDEF|GABc|\n% chorus\nV: Vocal\nc4|cdef|"
+    let lyrics = "[Verse]\nOne two three four\nFive six seven eight\n\n[Chorus]\nNine\nTen eleven twelve"
+    let cues = LyricTiming.cues(lyrics: lyrics, score: score, duration: 16)
+    check(cues.map(\.start) == [0, 4, 8, 12] && cues.map(\.section) == ["verse", "verse", "chorus", "chorus"], "\(cues.map(\.start))")
+    check(cues.map(\.end) == [4, 8, 12, 16])
+    // The singer came in two seconds late and the chorus was heard; "nine" was not.
+    let heard = ["one", "two", "three", "four", "five", "sicks", "seven", "eight", "ten", "eleven", "twelve"].enumerated().map { index, word in
+        LyricTiming.Heard(word: word, start: index < 8 ? 2 + Double(index) : 15.5 + Double(index - 8) * 0.4)
+    }
+    let aligned = LyricTiming.aligned(cues, to: heard)
+    // "Nine" moves halfway between the shifts of the lines either side: two seconds and three and a half.
+    check(aligned.map(\.start) == [2, 6, 10.75, 15.5], "\(aligned.map(\.start))")
+    check(aligned[2].end == 14.75 && aligned[1].end == 10)
+    check(LyricTiming.aligned(cues, to: []) == cues)
+    check(LyricTiming.similar("sicks", "six") == false && LyricTiming.similar("seven", "sevin") && LyricTiming.similar("Don't", "dont") == false)
+}
+
+await test("a cover's image is kept in the library and goes when nothing uses it") {
+    let library = try temporaryLibrary()
+    let art = try library.saveArtwork(Data([0x89, 0x50, 0x4E, 0x47]))
+    check(art.hasPrefix("artwork/") && FileManager.default.fileExists(atPath: library.data.appendingPathComponent(art).path))
+    let cover = try library.save(song { $0.artwork = art })
+    let twin = try library.save(song { $0.artwork = art })
+    checkThrows({ try library.save(song { $0.artwork = "../../etc/passwd" }) }, containing: "artwork")
+    library.releaseArtwork(art)
+    check(FileManager.default.fileExists(atPath: library.data.appendingPathComponent(art).path))
+    try library.deleteProject(cover.id)
+    check(FileManager.default.fileExists(atPath: library.data.appendingPathComponent(art).path))
+    try library.deleteProject(twin.id)
+    check(!FileManager.default.fileExists(atPath: library.data.appendingPathComponent(art).path))
+}
+
+await test("a lyric video is drawn with the take's audio") {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("moonshift-video-" + UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let audio = folder.appendingPathComponent("take.wav"), movie = folder.appendingPathComponent("video.mp4")
+    try writeTone(audio, seconds: 2, rate: 48000, channels: 2)
+    let cues = [LyricTiming.Cue(text: "Hello moon", section: "verse", start: 0.2, end: 1), LyricTiming.Cue(text: "こんにちは月", section: "verse", start: 1, end: 2)]
+    for format in LyricVideo.Format.allCases {
+        try await LyricVideo(audio: audio, duration: 2, cues: cues, title: "Test", subtitle: "Song · Style", artwork: nil, format: format)
+            .write(to: movie, isCancelled: { false }) { _ in }
+        let asset = AVURLAsset(url: movie)
+        let length = try await asset.load(.duration).seconds
+        let video = try await asset.loadTracks(withMediaType: .video).first
+        let size = try await video?.load(.naturalSize)
+        let sound = try await asset.loadTracks(withMediaType: .audio).count
+        check(abs(length - 2) < 0.1 && size == format.size && sound == 1, "\(format) \(length) \(String(describing: size))")
+    }
 }
 
 // MARK: Rendering

@@ -31,7 +31,7 @@ final class Library: @unchecked Sendable {
     init(paths: Paths) throws {
         self.paths = paths
         estimator = Estimator(paths: paths)
-        for name in ["projects", "jobs", "imports", "exports"] {
+        for name in ["projects", "jobs", "imports", "exports", "artwork"] {
             try FileManager.default.createDirectory(at: paths.data.appendingPathComponent(name), withIntermediateDirectories: true)
         }
         load()
@@ -161,6 +161,9 @@ final class Library: @unchecked Sendable {
             projectsByID[id] = nil
             // A game of telephone leaves a recording for each round behind its takes.
             let sources = Set([project.cover_source] + owned.flatMap { [$0.request.project.cover_source, $0.request.source] })
+            if !project.artwork.isEmpty, !projectsByID.values.contains(where: { $0.artwork == project.artwork }) {
+                try? FileManager.default.removeItem(at: data.appendingPathComponent(project.artwork))
+            }
             for source in sources where source.hasPrefix("imports/") {
                 let used = projectsByID.values.contains { $0.cover_source == source }
                     || jobsByID.values.contains { $0.request.project.cover_source == source || $0.request.source == source }
@@ -182,6 +185,23 @@ final class Library: @unchecked Sendable {
         let relative = "imports/\(UUID().uuidString.lowercased()).\(suffix)"
         try FileManager.default.copyItem(at: file, to: data.appendingPathComponent(relative))
         return relative
+    }
+
+    /// Keeps a cover image, already drawn as PNG, and returns its path in the library.
+    func saveArtwork(_ png: Data) throws -> String {
+        let relative = "artwork/\(UUID().uuidString.lowercased()).png"
+        try png.write(to: data.appendingPathComponent(relative), options: .atomic)
+        return relative
+    }
+
+    /// Removes a cover image once no cover uses it, as after replacing it.
+    func releaseArtwork(_ relative: String) {
+        guard relative.hasPrefix("artwork/") else { return }
+        withLock {
+            if !projectsByID.values.contains(where: { $0.artwork == relative }) {
+                try? FileManager.default.removeItem(at: data.appendingPathComponent(relative))
+            }
+        }
     }
 
     /// Removes an imported recording once no cover or job refers to it, as after replacing a cover's song.
@@ -222,9 +242,15 @@ final class Library: @unchecked Sendable {
         }) {
             return listening
         }
-        if request.kind == "transcribe" { _ = try resolve(request.source) }
+        // A take is separated once.
+        if request.kind == "separate", let split = withLock({
+            jobsByID.values.first { $0.isSeparation && ($0.active || $0.status == "complete") && $0.request.source == request.source }
+        }) {
+            return split
+        }
+        if request.kind != "generate" { _ = try resolve(request.source) }
         if request.project.hasSong { _ = try resolve(request.project.cover_source) }
-        if !request.resume_from.isEmpty {
+        if request.kind == "generate", !request.resume_from.isEmpty {
             let prior = try job(request.resume_from)
             let saved = folder(of: prior.id).appendingPathComponent("take-\(request.resume_take)/semantic-prefix.json")
             guard FileManager.default.fileExists(atPath: saved.path) else {

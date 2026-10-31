@@ -38,12 +38,15 @@ struct Estimator {
         if kind == "transcribe" {
             // CPU FP32 transcription measured 2.38 GB; retain room for longer songs.
             (low, high, label) = (3.0, 6.0, "Reference transcription · CPU")
+        } else if kind == "separate" {
+            // Hybrid Demucs in ten-second windows, with the whole take's stems held at once.
+            (low, high, label) = (2.0, 4.0, "Separation · CPU")
         } else {
             let base = engine == "metal-q4" ? 5.8 : 7.4
             (low, high, label) = (base + cache, base + cache + 2.5, engine == "metal-q4" ? "Metal · 4-bit" : "Metal · 8-bit")
         }
         var reasons: [String] = []
-        if kind == "transcribe", !coversInstalled() { reasons.append("The transcription models are not installed yet. Install them in Settings.") }
+        if kind == "transcribe" || kind == "separate", !coversInstalled() { reasons.append("The transcription models are not installed yet. Install them in Settings.") }
         if kind == "generate", !installed(engine) { reasons.append("This music model is not installed yet. Install it in Settings.") }
         if high > memory.limit_gib {
             reasons.append(String(format: "Estimated peak %.1f GB exceeds the %.1f GB memory limit. Choose 4-bit or a shorter length.", high, memory.limit_gib))
