@@ -36,6 +36,8 @@ import Observation
     private(set) var health: Health?
     private(set) var estimate: RenderEstimate?
     var step = CoverStep.song
+    /// The detail shows the queue instead of the open cover.
+    var showingQueue = false
     var notice: Notice?
     var importing = false
     private(set) var submitting = false
@@ -61,7 +63,14 @@ import Observation
     @ObservationIgnored var lookupToken = UUID()
 
     /// Covers waiting for a transcription before their take is queued. Covers of the same song share one.
-    private var chains: [(job: String, cover: Project)] = []
+    private var chains: [(job: String, cover: Project)] = [] {
+        // The runner keeps a song's turn while one of its covers waits to be queued.
+        didSet {
+            let (was, now) = (Set(oldValue.map(\.job)), Set(chains.map(\.job)))
+            for id in now.subtracting(was) { service.expectFollowUp(id, true) }
+            for id in was.subtracting(now) { service.expectFollowUp(id, false) }
+        }
+    }
     @ObservationIgnored private var saved = Project()
     @ObservationIgnored private var advancing: Set<String> = []
     @ObservationIgnored private var autosave: Task<Void, Never>?
@@ -115,8 +124,18 @@ import Observation
     var hasContent: Bool { project.hasContent }
     var currentJobs: [Job] { project.id.isEmpty ? [] : jobs.filter { $0.request.project.id == project.id } }
     var activeJob: Job? { currentJobs.first(where: \.active) }
+    /// Jobs still to finish, in the order the runner takes them: one song at a time.
+    var queue: [Job] { Job.runOrder(jobs) }
     /// Any cover being created, open or not.
-    var runningJob: Job? { jobs.last(where: \.active) }
+    var runningJob: Job? { queue.first }
+    /// A transcription that queues a cover of its song once it finishes.
+    func leadsToCover(_ job: Job) -> Bool { chains.contains { $0.job == job.id } }
+    /// The cover's name now, which a rename since the job was queued may have changed.
+    func title(of job: Job) -> String {
+        let id = job.request.project.id
+        let title = id == project.id ? project.title : projects.first { $0.id == id }?.title ?? job.request.project.title
+        return title.trimmed.isEmpty ? Project.untitled : title
+    }
     /// Editing pauses while this cover is being created, so the take matches what you see.
     var locked: Bool { submitting || importing || activeJob != nil || chains.contains { $0.cover.id == project.id } }
     var takes: [Job] { currentJobs.filter { $0.isGeneration && !$0.tracks.isEmpty } }
@@ -436,6 +455,7 @@ import Observation
     }
 
     private func load(_ target: Project) {
+        showingQueue = false
         resetLookup()
         pinnedSeed = nil
         saved = target
@@ -451,6 +471,13 @@ import Observation
     func open(_ target: Project) async {
         guard target.id != project.id, await save() else { return }
         load(target)
+    }
+
+    /// Opens the cover a job belongs to.
+    func show(_ job: Job) async {
+        showingQueue = false
+        guard let target = projects.first(where: { $0.id == job.request.project.id }) else { return }
+        await open(target)
     }
 
     func newCover() async {

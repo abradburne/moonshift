@@ -209,6 +209,7 @@ import Security
     func deleteProject(_ id: String) throws { try open().deleteProject(id) }
     func createJob(_ request: JobRequest) throws -> Job { try open().createJob(request) }
     func cancelJob(_ id: String) throws { try open().cancelJob(id) }
+    func expectFollowUp(_ id: String, _ expected: Bool) { library?.expectFollowUp(id, expected) }
     func deleteJob(_ id: String) throws { try open().deleteJob(id) }
     func releaseImport(_ source: String) { library?.releaseImport(source) }
 

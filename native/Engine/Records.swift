@@ -323,6 +323,30 @@ struct Job: Codable, Identifiable, Equatable {
     var started: Date? { started_at.flatMap(serviceDate) }
     var finished: Date? { finished_at.flatMap(serviceDate) }
     var phaseStarted: Date? { phase_started_at.flatMap(serviceDate) }
+
+    /// The song a job belongs to: the recording it listens to or covers, or, for a cover
+    /// written without one, the cover itself.
+    var song: String {
+        if isTranscription { return request.source }
+        return request.project.cover_source.isEmpty ? "cover:" + request.project.id : request.project.cover_source
+    }
+
+    /// Unfinished jobs in the order they run, one song at a time: the job running now, then
+    /// everything else for its song (or for `current`, the song just worked on), then each
+    /// other song in the order it was first queued, its jobs oldest first.
+    static func runOrder(_ jobs: [Job], current: String? = nil) -> [Job] {
+        let active = jobs.filter(\.active).sorted { $0.created_at < $1.created_at }
+        let running = active.filter { $0.status == "running" }
+        let song = running.first?.song ?? current
+        var queuedAt: [String: String] = [:]
+        for job in active where queuedAt[job.song] == nil { queuedAt[job.song] = job.created_at }
+        let waiting = active.filter { $0.status == "queued" }.sorted { a, b in
+            if (a.song == song) != (b.song == song) { return a.song == song }
+            if a.song != b.song { return (queuedAt[a.song]!, a.song) < (queuedAt[b.song]!, b.song) }
+            return a.created_at < b.created_at
+        }
+        return running + waiting
+    }
 }
 
 /// Everything the app lists, and a counter that moves whenever any of it changes.

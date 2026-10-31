@@ -2,8 +2,8 @@ import AVFoundation
 import Darwin
 import Foundation
 
-/// Runs queued jobs one at a time. Each model runs in its own process group, so
-/// cancelling or a guard releases all of its memory at once.
+/// Runs queued jobs one at a time, one song at a time. Each model runs in its own
+/// process group, so cancelling or a guard releases all of its memory at once.
 final class JobRunner: @unchecked Sendable {
     let library: Library
     private var paths: Paths { library.paths }
@@ -16,6 +16,8 @@ final class JobRunner: @unchecked Sendable {
     private var working = 0
     /// The app is quitting: no new engine may start.
     private var stopping = false
+    /// The song worked on last, whose waiting jobs go before any other song's. Only read and set on `queue`.
+    private var song: String?
 
     init(library: Library) {
         self.library = library
@@ -36,8 +38,23 @@ final class JobRunner: @unchecked Sendable {
             library.update(id) { $0.stage = "Stopping the previous engine" }
         }
         queue.async { [self] in
-            run(id)
+            runNext()
             lock.withLock { working -= 1 }
+        }
+    }
+
+    /// Each queued job adds one turn, and a turn runs whichever job is next, so the
+    /// jobs for one song run together and not simply in the order they were queued.
+    private func runNext() {
+        guard let job = library.nextQueued(after: song) else { return }
+        song = job.song
+        run(job.id)
+        // A cover waiting on this transcription is queued by the app a moment after it
+        // finishes: hold the song's turn for it, but never for long.
+        let deadline = Date().addingTimeInterval(30)
+        while library.awaitsFollowUp(job.id), (try? library.job(job.id))?.status == "complete",
+              Date() < deadline, !lock.withLock({ stopping }) {
+            usleep(100_000)
         }
     }
 

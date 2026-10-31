@@ -42,6 +42,8 @@ import SwiftUI
                 // The whole first-run path: setup from "needs setup" through to the finished screen.
                 studio.onboardingSetup = true
                 if await studio.installer.install(.engines(.standard), installingTools: true) { await studio.installFinished() }
+            case "queue":
+                studio.showingQueue = true
             case "workspace":
                 studio.finishOnboarding()
             case "play":

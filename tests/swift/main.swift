@@ -364,6 +364,42 @@ await test("a replaced recording is removed once nothing uses it") {
     check(FileManager.default.fileExists(atPath: library.data.appendingPathComponent(kept).path), "a job still uses it")
 }
 
+await test("one song's jobs run together, before the next song's") {
+    func job(_ name: String, _ kind: String, song source: String, at second: Int, _ status: String = "queued", cover: String = "") -> Job {
+        var project = Project()
+        project.id = cover; project.cover_source = kind == "generate" ? source : ""
+        return Job(id: name, status: status, stage: "", created_at: String(format: "2026-10-31T00:00:%02d.000000+00:00", second),
+                   request: JobRequest(kind: kind, project: project, source: kind == "transcribe" ? source : ""))
+    }
+    func order(_ jobs: [Job], current: String? = nil) -> [String] { Job.runOrder(jobs, current: current).map(\.id) }
+    // A second cover of the song being listened to goes before the next song.
+    check(order([job("tA", "transcribe", song: "a", at: 1, "running"), job("tB", "transcribe", song: "b", at: 2),
+                 job("gA2", "generate", song: "a", at: 3)]) == ["tA", "gA2", "tB"])
+    // A cover queued once its song was heard keeps the song's turn.
+    let between = [job("tA", "transcribe", song: "a", at: 1, "complete"), job("tB", "transcribe", song: "b", at: 2),
+                   job("gA", "generate", song: "a", at: 4)]
+    check(order(between, current: "a") == ["gA", "tB"])
+    check(order(between) == ["tB", "gA"])
+    // Songs take turns by when they were first queued; finished jobs drop out.
+    check(order([job("c1", "generate", song: "c", at: 1), job("b1", "generate", song: "b", at: 2),
+                 job("c2", "generate", song: "c", at: 3), job("old", "generate", song: "b", at: 0, "failed")]) == ["c1", "c2", "b1"])
+    // Covers written without a recording are each their own song.
+    check(order([job("x1", "generate", song: "", at: 1, cover: "x"), job("y1", "generate", song: "", at: 2, cover: "y"),
+                 job("x2", "generate", song: "", at: 3, cover: "x")], current: "cover:y") == ["y1", "x1", "x2"])
+
+    let library = try temporaryLibrary()
+    let a = try imported(library, "a.wav"), b = try imported(library, "b.wav")
+    let listenA = try library.createJob(JobRequest(kind: "transcribe", project: Project(), source: a))
+    let listenB = try library.createJob(JobRequest(kind: "transcribe", project: Project(), source: b))
+    check(library.nextQueued(after: nil)?.id == listenA.id)
+    library.update(listenA.id, status: "complete")
+    check(library.nextQueued(after: a)?.id == listenB.id)
+    library.expectFollowUp(listenA.id, true)
+    check(library.awaitsFollowUp(listenA.id))
+    library.expectFollowUp(listenA.id, false)
+    check(!library.awaitsFollowUp(listenA.id))
+}
+
 await test("live progress is shown at once and saved now and then") {
     let library = try temporaryLibrary()
     let job = try library.createJob(JobRequest(kind: "generate", project: song()))

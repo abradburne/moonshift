@@ -79,10 +79,14 @@ struct WorkspaceView: View {
         } detail: {
             ScrollView {
                 Group {
-                    switch studio.step {
-                    case .song: SongStep(studio: studio)
-                    case .style: StyleStep(studio: studio)
-                    case .create: CreateStep(studio: studio)
+                    if studio.showingQueue {
+                        QueueView(studio: studio)
+                    } else {
+                        switch studio.step {
+                        case .song: SongStep(studio: studio)
+                        case .style: StyleStep(studio: studio)
+                        case .create: CreateStep(studio: studio)
+                        }
                     }
                 }
                 .frame(maxWidth: Theme.contentWidth, alignment: .leading)
@@ -100,7 +104,7 @@ struct WorkspaceView: View {
             .overlay { if dropping { DropHighlight() } }
             .onDrop(of: [.fileURL], isTargeted: $dropping) { providers in
                 // A recording and its lyric file can arrive together.
-                guard !studio.locked, !providers.isEmpty else { return false }
+                guard !studio.showingQueue, !studio.locked, !providers.isEmpty else { return false }
                 for provider in providers {
                     _ = provider.loadObject(ofClass: URL.self) { url, _ in
                         guard let url else { return }
@@ -109,16 +113,19 @@ struct WorkspaceView: View {
                 }
                 return true
             }
-            .navigationTitle(studio.project.title.trimmed.isEmpty ? Project.untitled : studio.project.title)
+            .navigationTitle(studio.showingQueue ? "Queue" : studio.project.title.trimmed.isEmpty ? Project.untitled : studio.project.title)
             .toolbar {
-                ToolbarItem(placement: .principal) {
-                    Picker("Step", selection: $studio.step) {
-                        ForEach(CoverStep.allCases) { Text($0.title).tag($0) }
+                // The queue belongs to no cover, so it has no steps.
+                if !studio.showingQueue {
+                    ToolbarItem(placement: .principal) {
+                        Picker("Step", selection: $studio.step) {
+                            ForEach(CoverStep.allCases) { Text($0.title).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                        // The toolbar's glass capsule takes the control's own width.
+                        .fixedSize()
+                        .help("Move between the song, its new style, and your takes")
                     }
-                    .pickerStyle(.segmented)
-                    // The toolbar's glass capsule takes the control's own width.
-                    .fixedSize()
-                    .help("Move between the song, its new style, and your takes")
                 }
                 ToolbarItem(placement: .primaryAction) {
                     Button { Task { await studio.newCover() } } label: { Label("New Cover", systemImage: "plus") }

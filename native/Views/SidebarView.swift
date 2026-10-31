@@ -8,7 +8,9 @@ struct SidebarView: View {
     @State private var newName = ""
 
     private var selection: Binding<String?> {
-        Binding(get: { studio.project.id.isEmpty ? Self.draft : studio.project.id }, set: { id in
+        // While the queue is shown no cover is selected, so choosing even the open one goes back to it.
+        Binding(get: { studio.showingQueue ? nil : studio.project.id.isEmpty ? Self.draft : studio.project.id }, set: { id in
+            studio.showingQueue = false
             guard let id, let target = studio.projects.first(where: { $0.id == id }) else { return }
             Task { await studio.open(target) }
         })
@@ -40,7 +42,7 @@ struct SidebarView: View {
         }
         .listStyle(.sidebar)
         .safeAreaInset(edge: .bottom) {
-            if let job = studio.runningJob, job.request.project.id != studio.project.id { BackgroundJobRow(studio: studio, job: job) }
+            if let job = studio.runningJob { QueueRow(studio: studio, job: job) }
         }
         .alert("Rename Cover", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { project in
             TextField("Name", text: $newName)
@@ -82,29 +84,35 @@ private struct CoverRow: View {
     }
 }
 
-/// A cover being created while another one is open.
-private struct BackgroundJobRow: View {
+/// What is being made now, and how much waits behind it. Opens the queue.
+private struct QueueRow: View {
     var studio: Studio
     var job: Job
 
+    private var waiting: Int { studio.queue.count - 1 }
+
     var body: some View {
-        Button {
-            if let project = studio.projects.first(where: { $0.id == job.request.project.id }) { Task { await studio.open(project) } }
-        } label: {
+        Button { studio.showingQueue = true } label: {
             HStack(spacing: 10) {
                 ProgressView().controlSize(.small)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(job.request.project.title).font(.callout.weight(.medium)).lineLimit(1)
-                    Text(job.isTranscription ? "Listening" : "Creating").font(.caption).foregroundStyle(.secondary)
+                    Text(studio.title(of: job)).font(.callout.weight(.medium)).lineLimit(1)
+                    Text([job.status == "queued" ? "Waiting" : job.isTranscription ? "Listening" : "Creating",
+                          waiting > 0 ? "\(waiting) more queued" : nil].compactMap { $0 }.joined(separator: " · "))
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
             }
             .padding(10)
-            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(studio.showingQueue ? Theme.surfaceRaised : Theme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay {
+                if studio.showingQueue { RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.accent.opacity(0.4)) }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .padding(10)
-        .help("Show this cover")
+        .help("Show the queue")
     }
 }

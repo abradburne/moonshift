@@ -25,6 +25,8 @@ final class Library: @unchecked Sendable {
     private var counter = 0
     /// When each job's file was last written, so live progress is saved at most every few seconds.
     private var writtenAt: [String: Date] = [:]
+    /// Transcriptions the app follows with covers of their song once they finish.
+    private var followUps: Set<String> = []
 
     init(paths: Paths) throws {
         self.paths = paths
@@ -278,6 +280,19 @@ final class Library: @unchecked Sendable {
         }
         if changed { onChanged() }
     }
+
+    /// The job to run next, keeping to `song` while it has work waiting.
+    func nextQueued(after song: String?) -> Job? {
+        withLock { Job.runOrder(Array(jobsByID.values), current: song).first { $0.status == "queued" } }
+    }
+
+    /// The app will queue more work for this transcription's song once it finishes, so the
+    /// runner holds the song's turn for it rather than moving on to the next song.
+    func expectFollowUp(_ id: String, _ expected: Bool) {
+        withLock { _ = expected ? followUps.insert(id).inserted : followUps.remove(id) != nil }
+    }
+
+    func awaitsFollowUp(_ id: String) -> Bool { withLock { followUps.contains(id) } }
 
     @discardableResult func cancelJob(_ id: String) throws -> Job {
         let job = try self.job(id)
