@@ -223,10 +223,19 @@ import Security
         return state
     }
 
-    func estimate(_ project: Project) throws -> RenderEstimate { try open().queuedEstimate(project) }
+    // Only interactive music requests opt in. Agent requests use the library's strict default.
+    private var advisoryMemory: Bool { !UserDefaults.standard.bool(forKey: "StrictRenderMemory") }
+    func estimate(_ project: Project) throws -> RenderEstimate {
+        try open().queuedEstimate(project, advisory: advisoryMemory)
+    }
     func save(_ project: Project) throws -> Project { try open().save(project) }
     func deleteProject(_ id: String) throws { try open().deleteProject(id) }
-    func createJob(_ request: JobRequest) throws -> Job { try open().createJob(request) }
+    func createJob(_ request: JobRequest) throws -> Job {
+        var request = request
+        if request.canAutoEnhance { request.autoEnhance = AutoEnhance.preference() }
+        let render = request.kind == "generate" || (request.kind == "transcribe" && request.source == request.project.cover_source)
+        return try open().createJob(request, advisory: render && advisoryMemory)
+    }
     func cancelJob(_ id: String) throws { try open().cancelJob(id) }
     func expectFollowUp(_ id: String, _ expected: Bool) { library?.expectFollowUp(id, expected) }
     func deleteJob(_ id: String) throws { try open().deleteJob(id) }

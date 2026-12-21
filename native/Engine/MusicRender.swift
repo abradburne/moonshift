@@ -26,84 +26,97 @@ struct MusicRender {
     ]
 
     func run() throws -> JobResult {
+        if let edit = request.edit { return try editTake(edit) }
         let folder = library.folder(of: id)
-        try write(Self.attribution, to: folder.appendingPathComponent("model-attribution.json"))
+        try write(project.quality == .flash ? Self.flashAttribution : Self.attribution, to: folder.appendingPathComponent("model-attribution.json"))
         let engine = library.estimator.engine(for: project)
         let weights = (Quality(rawValue: engine) ?? .high).weights
-        let style = [project.language, project.style, project.vocal_prompt].filter { !$0.isEmpty }.joined(separator: ", ")
         var tracks: [AudioTrack] = []
         for take in 1...project.takes {
             let out = folder.appendingPathComponent("take-\(take)")
             try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
             let seed = project.seed + take - 1
             let started = Date()
-            let base = ["--task", "gen", "--family", "yue2", "--model", paths.gguf.path, "--backend", "metal",
-                        "--threads", String(Machine.performanceCores),
-                        "--session-option", "yue2.model_gguf=\(weights)", "--session-option", "yue2.vae_gguf=yue2-vae-f16.gguf",
-                        "--lyrics", project.lyrics, "--seed", String(seed), "--out-dir", out.path, "--log"]
-            var options: [(String, String)] = [
-                ("style", style), ("cot", project.cot), ("guidance_scale", "\(project.cfg_scale)"),
-                ("semantic_temperature", "\(project.temperature)"), ("semantic_max_tokens", "\(project.max_tokens)"),
-                ("semantic_min_tokens", "\(min(200, project.max_tokens))"), ("num_inference_steps", "\(project.ode_steps)"),
-                ("export_semantic", "true"),
-            ]
-            let frames = project.nar_chunk_frames ?? 1024
-            if frames > 0 { options.append(("nar_chunk_frames", "\(frames)")) }
-            let score = out.appendingPathComponent("score.abc")
-            if !project.abc.trimmed.isEmpty {
-                try Self.retime(project.abc, project.tempo).write(to: score, atomically: true, encoding: .utf8)
-                options.append(("abc_file", score.path))
-            }
-
-            var codes: [Int], meta: [String: Any]
-            if !request.resume_from.isEmpty {
-                let source = library.folder(of: request.resume_from).appendingPathComponent("take-\(request.resume_take)")
-                (codes, meta) = try Self.semanticArtifact(source.appendingPathComponent("semantic-prefix.json"))
-                if let saved = try? String(contentsOf: source.appendingPathComponent("score.abc"), encoding: .utf8) {
-                    try saved.write(to: score, atomically: true, encoding: .utf8)
-                }
-                if request.continuing {
-                    // Everything the take sang is kept; the model writes on from its last moment.
-                    let opening = out.appendingPathComponent("opening.json")
-                    try write(codes, to: opening)
-                    try engineRun(base, options + [("stop_after", "semantic"), ("semantic_prefix_file", opening.path)],
-                                  take: take, stage: "Loading the music model", out: out)
-                    (codes, meta) = try Self.semanticArtifact(out.appendingPathComponent("semantic.json"))
-                } else {
-                    try write(codes, to: out.appendingPathComponent("semantic.json"))
-                }
+            if project.quality == .flash {
+                tracks.append(try flashTake(take, seed: seed, out: out, started: started))
             } else {
-                try engineRun(base, options + [("stop_after", "semantic")], take: take, stage: "Loading the music model", out: out)
-                (codes, meta) = try Self.semanticArtifact(out.appendingPathComponent("semantic.json"))
+                tracks.append(try yueTake(take, seed: seed, out: out, started: started, engine: engine, weights: weights))
             }
-            guard !codes.isEmpty, codes.allSatisfy({ (0..<32768).contains($0) }) else { throw ServiceError("The music engine returned invalid song tokens.") }
-            guard codes.count <= project.max_tokens else { throw ServiceError("Choose a length large enough for the saved song.") }
-            let checkpoint = out.appendingPathComponent("semantic-prefix.json")
-            try write(codes, to: checkpoint)
-
-            // The first process has exited: no planning model or cache survives.
-            var render = options.filter { !["semantic_min_tokens", "semantic_max_tokens", "abc_file"].contains($0.0) }
-            render += [("stop_after", "audio"), ("semantic_prefix_file", checkpoint.path),
-                       ("semantic_min_tokens", "\(codes.count)"), ("semantic_max_tokens", "\(codes.count)")]
-            if FileManager.default.fileExists(atPath: score.path) { render.append(("abc_file", score.path)) }
-            try engineRun(base + ["--out", out.appendingPathComponent("audio.wav").path], render, take: take,
-                          stage: "Loading the acoustic renderer", out: out)
-
-            library.update(id) { $0.stage = "Saving your cover"; $0.phase = "finish"; $0.progress = nil }
-            let audio = try Self.finish(out.appendingPathComponent("audio.wav"), lossless: out.appendingPathComponent("audio.flac"))
-            let truncated = codes.count >= project.max_tokens || ["true", "1"].contains("\(meta["truncated"] ?? "false")".lowercased())
-            let abc = (try? String(contentsOf: score, encoding: .utf8)) ?? ""
-            tracks.append(AudioTrack(name: "Take \(take)", audio: library.relative(out.appendingPathComponent("audio.wav")),
-                                     flac: library.relative(out.appendingPathComponent("audio.flac")), duration: audio.duration,
-                                     waveform: audio.waveform, seed: seed, abc: abc, truncated: truncated))
-            let metadata = TakeMetadata(engine: engine, weights: weights, project: project, semantic_frames: codes.count, truncated: truncated,
-                                        e2e_seconds: Date().timeIntervalSince(started))
-            try write(metadata, to: out.appendingPathComponent("metadata.json"))
             // Completed takes are kept if a later take fails or is cancelled.
             let finished = tracks
             library.update(id) { $0.result = JobResult(tracks: finished) }
         }
         return JobResult(tracks: tracks)
+    }
+
+    private func yueTake(_ take: Int, seed: Int, out: URL, started: Date, engine: String, weights: String) throws -> AudioTrack {
+        let style = project.musicPrompt
+        let base = ["--task", "gen", "--family", "yue2", "--model", paths.gguf.path, "--backend", "metal",
+                    "--threads", String(Machine.performanceCores),
+                    "--session-option", "yue2.model_gguf=\(weights)", "--session-option", "yue2.vae_gguf=yue2-vae-f16.gguf",
+                    "--lyrics", project.lyrics, "--seed", String(seed), "--out-dir", out.path, "--log"]
+        var options: [(String, String)] = [
+            ("style", style), ("cot", project.cot), ("guidance_scale", "\(project.cfg_scale)"),
+            ("semantic_temperature", "\(project.temperature)"), ("semantic_max_tokens", "\(project.max_tokens)"),
+            ("semantic_min_tokens", "\(min(200, project.max_tokens))"), ("num_inference_steps", "\(project.ode_steps)"),
+            ("export_semantic", "true"),
+        ]
+        let frames = project.nar_chunk_frames ?? 1024
+        if frames > 0 { options.append(("nar_chunk_frames", "\(frames)")) }
+        let score = out.appendingPathComponent("score.abc")
+        if !project.abc.trimmed.isEmpty {
+            try Self.retime(Score.performanceNotation(project.abc), project.tempo).write(to: score, atomically: true, encoding: .utf8)
+            options.append(("abc_file", score.path))
+        }
+        var codes: [Int], meta: [String: Any]
+        if !request.resume_from.isEmpty {
+            let source = library.folder(of: request.resume_from).appendingPathComponent("take-\(request.resume_take)")
+            (codes, meta) = try Self.semanticArtifact(source.appendingPathComponent("semantic-prefix.json"))
+            if let saved = try? String(contentsOf: source.appendingPathComponent("score.abc"), encoding: .utf8) {
+                try saved.write(to: score, atomically: true, encoding: .utf8)
+            }
+            if request.continuing {
+                // Everything the take sang is kept; the model writes on from its last moment.
+                let opening = out.appendingPathComponent("opening.json")
+                try write(codes, to: opening)
+                try engineRun(base, options + [("stop_after", "semantic"), ("semantic_prefix_file", opening.path)],
+                              take: take, stage: "Loading the music model", out: out)
+                (codes, meta) = try Self.semanticArtifact(out.appendingPathComponent("semantic.json"))
+            } else {
+                try write(codes, to: out.appendingPathComponent("semantic.json"))
+            }
+        } else {
+            try engineRun(base, options + [("stop_after", "semantic")], take: take, stage: "Loading the music model", out: out)
+            (codes, meta) = try Self.semanticArtifact(out.appendingPathComponent("semantic.json"))
+        }
+        guard !codes.isEmpty, codes.allSatisfy({ (0..<32768).contains($0) }) else { throw ServiceError("The music engine returned invalid song tokens.") }
+        guard codes.count <= project.max_tokens else { throw ServiceError("Choose a length large enough for the saved song.") }
+        let checkpoint = out.appendingPathComponent("semantic-prefix.json")
+        try write(codes, to: checkpoint)
+        // The first process has exited: no planning model or cache survives.
+        var render = options.filter { !["semantic_min_tokens", "semantic_max_tokens", "abc_file"].contains($0.0) }
+        render += [("stop_after", "audio"), ("semantic_prefix_file", checkpoint.path),
+                   ("semantic_min_tokens", "\(codes.count)"), ("semantic_max_tokens", "\(codes.count)")]
+        if FileManager.default.fileExists(atPath: score.path) { render.append(("abc_file", score.path)) }
+        try engineRun(base + ["--out", out.appendingPathComponent("audio.wav").path], render, take: take,
+                      stage: "Loading the acoustic renderer", out: out)
+        let truncated = codes.count >= project.max_tokens || ["true", "1"].contains("\(meta["truncated"] ?? "false")".lowercased())
+        let abc = (try? String(contentsOf: score, encoding: .utf8)) ?? ""
+        let track = try finishTake(take, out: out, seed: seed, abc: abc, truncated: truncated)
+        let metadata = TakeMetadata(engine: engine, weights: weights, project: project, semantic_frames: codes.count, truncated: truncated,
+                                    e2e_seconds: Date().timeIntervalSince(started))
+        try write(metadata, to: out.appendingPathComponent("metadata.json"))
+        return track
+    }
+
+    func finishTake(_ take: Int, out: URL, seed: Int, abc: String, truncated: Bool) throws -> AudioTrack {
+        library.update(id) { $0.stage = "Saving your cover"; $0.phase = "finish"; $0.progress = nil }
+        let wav = out.appendingPathComponent("audio.wav"), flac = out.appendingPathComponent("audio.flac")
+        let audio = try Self.finish(wav, lossless: flac)
+        let master = AudioMaster.compact(wav, flac: flac)
+        return AudioTrack(name: "Take \(take)", audio: library.relative(master),
+                                 flac: library.relative(out.appendingPathComponent("audio.flac")), duration: audio.duration,
+                                 waveform: audio.waveform, seed: seed, abc: abc, truncated: truncated)
     }
 
     struct TakeMetadata: Encodable {
@@ -119,7 +132,7 @@ struct MusicRender {
         var conversion_card = "https://huggingface.co/audio-cpp/Yue2-3B-GGUF"
     }
 
-    private func write<T: Encodable>(_ value: T, to url: URL) throws {
+    func write<T: Encodable>(_ value: T, to url: URL) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         try encoder.encode(value).write(to: url, options: .atomic)
@@ -225,10 +238,8 @@ struct MusicRender {
         let length = Int(input.length)
         // Bin edges as numpy's array_split draws them: the first bins take one extra frame.
         let (size, extra) = (length / bins, length % bins)
-        func bin(of frame: Int) -> Int {
-            let wide = extra * (size + 1)
-            return frame < wide ? frame / (size + 1) : extra + (frame - wide) / max(size, 1)
-        }
+        var target = 0
+        var edge = size + (extra > 0 ? 1 : 0)
         var peaks = [Double](repeating: 0, count: bins)
         guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1 << 16) else { throw invalid }
         var frame = 0
@@ -237,19 +248,30 @@ struct MusicRender {
             let count = Int(buffer.frameLength)
             if count == 0 { break }
             guard let data = buffer.floatChannelData else { throw invalid }
-            for index in 0..<count {
-                var peak: Float = 0
+            // Scan contiguous channel slices, advancing only at bin boundaries.
+            var offset = 0
+            while offset < count {
+                let end = min(count, edge - frame)
+                var peak = Float(peaks[target])
                 for channel in 0..<channels {
-                    let sample = data[channel][index]
-                    guard sample.isFinite else { throw invalid }
-                    peak = max(peak, abs(sample))
+                    let samples = data[channel]
+                    for index in offset..<end {
+                        let sample = samples[index]
+                        guard sample.isFinite else { throw invalid }
+                        peak = max(peak, abs(sample))
+                    }
                 }
-                let target = min(bins - 1, bin(of: frame + index))
-                peaks[target] = max(peaks[target], Double(peak))
+                peaks[target] = Double(peak)
+                offset = end
+                if frame + offset == edge {
+                    target += 1
+                    edge += size + (target < extra ? 1 : 0)
+                }
             }
             frame += count
             try output.write(from: buffer)
         }
+        guard frame == length else { throw invalid }
         return Finished(duration: Double(length) / 48000, waveform: peaks)
     }
 }

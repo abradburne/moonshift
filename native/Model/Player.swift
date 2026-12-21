@@ -27,6 +27,24 @@ import Observation
     @ObservationIgnored private var player: AVAudioPlayer?
     @ObservationIgnored private var ticker: Timer?
 
+    private(set) var selection: Range<Double>?
+    @ObservationIgnored private var looping = false
+
+    func preview(_ range: Range<Double>, repeatSelection: Bool) {
+        guard player != nil, !range.isEmpty else { return }
+        selection = range
+        looping = repeatSelection
+        seek(range.lowerBound)
+        play()
+    }
+
+    func adjustPreview(_ range: Range<Double>, repeatSelection: Bool) {
+        guard selection != nil, !range.isEmpty else { return }
+        selection = range
+        looping = repeatSelection
+        if !range.contains(position) { seek(range.lowerBound) }
+    }
+
     var isLoaded: Bool { player != nil }
 
     func load(_ url: URL, source: String, title: String, waveform: [Double] = []) throws {
@@ -49,12 +67,16 @@ import Observation
         playing = true
         // The clock only runs while there is something to show.
         ticker?.invalidate()
-        ticker = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: selection == nil ? 1.0 / 30 : 0.01, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
+        ticker = timer
+        // Keep watching loop boundaries while AppKit tracks a drag.
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     func pause() {
+        selection = nil
         player?.pause()
         playing = false
         ticker?.invalidate()
@@ -99,6 +121,19 @@ import Observation
 
     private func tick() {
         guard let player else { return }
+        if let selection {
+            let now = player.currentTime
+            if !player.isPlaying || now >= selection.upperBound {
+                if looping {
+                    seek(selection.lowerBound)
+                    if !player.isPlaying { player.play() }
+                } else {
+                    pause()
+                    seek(selection.upperBound)
+                }
+            } else if abs(now - position) >= 1.0 / 30 { position = now }
+            return
+        }
         if player.isPlaying {
             position = player.currentTime
         } else if !upNext.isEmpty {

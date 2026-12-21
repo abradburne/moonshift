@@ -93,21 +93,19 @@ final class JobRunner: @unchecked Sendable {
     // MARK: One job
 
     private func run(_ id: String) {
-        guard let lease = acquireEngineLock(id) else { return }
-        defer { flock(lease, LOCK_UN); close(lease) }
-        lock.withLock { runningJob = id }
-        defer { lock.withLock { runningJob = nil } }
         do {
+            guard let (lease, forecast) = try readyEngine(id) else { return }
+            defer { flock(lease, LOCK_UN); close(lease) }
+            lock.withLock { runningJob = id }
+            defer { lock.withLock { runningJob = nil } }
             let job = try library.job(id)
             guard job.status == "queued" else { return }
             if let cleanupError = lock.withLock({ cleanupError }) { throw ServiceError(cleanupError) }
             let kind = job.request.kind
-            let forecast = library.estimator.estimate(job.request.project, kind: kind, memory: library.memory())
-            guard forecast.allowed else { throw ServiceError(forecast.reason) }
-            // Recheck after queueing; another application may have used memory.
-            let limit = min(forecast.memory.limit_gib, forecast.memory.available_gib - forecast.memory.reserve_gib)
+            // The process budget is fixed at launch. Pressure is monitored continuously.
+            let limit = forecast.processBudget
             var request = job.request
-            request.project.engine = forecast.engine
+            if request.edit == nil { request.project.engine = forecast.engine }
             library.update(id, status: "running") {
                 $0.request = request; $0.estimate = forecast; $0.memory_limit_gib = (limit * 100).rounded() / 100
                 $0.stage = "Loading engine"; $0.started_at = timestamp()
@@ -121,11 +119,38 @@ final class JobRunner: @unchecked Sendable {
             default: result = try MusicRender(runner: self, id: id, request: request, limit: limit, log: log).run()
             }
             library.update(id, status: "complete") { $0.stage = "Complete"; $0.result = result; $0.finished_at = timestamp() }
+            library.enqueueEnhancements(for: id)
         } catch {
             if let job = try? library.job(id), job.active {
                 library.update(id, status: "failed") { $0.stage = "Failed"; $0.error = error.localizedDescription; $0.finished_at = timestamp() }
             }
         }
+    }
+
+    /// An earlier job may take a moment to release its pages. Never keep the
+    /// shared engine lock during a memory wait, or leave the queue stuck forever.
+    func readyEngine(_ id: String, grace: TimeInterval = 90) throws -> (Int32, RenderEstimate)? {
+        var deadline: TimeInterval?
+        while !lock.withLock({ stopping }), let lease = acquireEngineLock(id) {
+            guard let job = try? library.job(id), job.status == "queued" else {
+                flock(lease, LOCK_UN); close(lease)
+                return nil
+            }
+            let forecast = library.estimator.estimate(job.request.project, kind: job.request.estimateKind,
+                                                      memory: library.memory(), advisory: job.estimate?.advisoryMemory == true)
+            if forecast.allowed { return (lease, forecast) }
+            flock(lease, LOCK_UN); close(lease)
+            guard forecast.waitingForMemory == true else { throw ServiceError(forecast.reason) }
+            let now = ProcessInfo.processInfo.systemUptime
+            let end = deadline ?? (now + grace)
+            guard now < end else {
+                throw ServiceError("Memory stayed low. Free some memory and retry this job.")
+            }
+            deadline = end
+            library.update(id, live: true) { $0.stage = "Waiting for memory · retrying automatically" }
+            usleep(500_000)
+        }
+        return nil
     }
 
     /// Serializes model work across Moonwire and Moonshift, which share this lock.
@@ -210,7 +235,7 @@ final class JobRunner: @unchecked Sendable {
             // The guard samples twice a second; the job only needs visible changes.
             if verdict != nil || reported == nil || abs(used - reported!.gib) >= 0.1 || Date().timeIntervalSince(reported!.at) > 5 {
                 library.update(id, live: true) {
-                    $0.memory_gib = (used * 100).rounded() / 100; $0.peak_memory_gib = (guardian.peak * 100).rounded() / 100
+                    $0.memory_gib = (used * 100).rounded() / 100; $0.peak_memory_gib = max($0.peak_memory_gib ?? 0, (guardian.peak * 100).rounded() / 100)
                     $0.memory_limit_gib = (limit * 100).rounded() / 100
                 }
                 reported = (used, Date())
@@ -227,8 +252,12 @@ final class JobRunner: @unchecked Sendable {
 
     /// SheetSage2 runs in its own Python environment; it reports progress as `STUDIO_EVENT` lines.
     private func transcribe(_ id: String, request: JobRequest, limit: Double, log: FileHandle?) throws -> JobResult {
+        let key = try? library.transcriptionKey(request.source)
+        if let key, let hit = library.cachedTranscription(key: key, source: request.source, id: id) { return hit }
         let data = try python(id, module: "studio.covers", limit: limit, log: log)
-        return try JSONDecoder().decode(JobResult.self, from: data)
+        var result = try JSONDecoder().decode(JobResult.self, from: data)
+        result.transcriptionKey = key
+        return result
     }
 
     /// Hybrid Demucs, in the same environment, splits a take into its instrumental and its vocals.
@@ -241,7 +270,7 @@ final class JobRunner: @unchecked Sendable {
             let wav = try library.resolve(relative)
             let flac = wav.deletingPathExtension().appendingPathExtension("flac")
             let audio = try MusicRender.finish(wav, lossless: flac)
-            tracks.append(AudioTrack(name: title, audio: relative, flac: library.relative(flac), duration: audio.duration,
+            tracks.append(AudioTrack(name: title, audio: library.relative(AudioMaster.compact(wav, flac: flac)), flac: library.relative(flac), duration: audio.duration,
                                      waveform: audio.waveform, seed: 0, abc: "", truncated: false))
         }
         return JobResult(tracks: tracks)

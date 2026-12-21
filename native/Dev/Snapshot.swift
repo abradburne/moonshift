@@ -24,6 +24,26 @@ import SwiftUI
             switch scene {
             case "song", "style", "create":
                 studio.step = CoverStep.allCases.first { $0.title.lowercased() == scene } ?? .song
+            case "builder", "writer", "arrangements", "switcher":
+                let sheet: AnyView
+                switch scene {
+                case "builder": sheet = AnyView(StyleBuilder(studio: studio))
+                case "arrangements": sheet = AnyView(ArrangementLab(studio: studio))
+                case "switcher": sheet = AnyView(ProjectSwitcher(studio: studio))
+                default: sheet = AnyView(SongwriterSheet(studio: studio))
+                }
+                let host = NSHostingController(rootView: sheet.background(Theme.background).tint(Theme.accent).preferredColorScheme(.dark))
+                let window = NSWindow(contentViewController: host)
+                window.title = "Moonshift"
+                window.isReleasedWhenClosed = false
+                window.center()
+                window.makeKeyAndOrderFront(nil)
+                await settle()
+                capture(scene, window: window)
+                window.close()
+                continue
+            case "original":
+                await studio.newOriginal()
             case "new":
                 await studio.newCover()
             case "onboarding":

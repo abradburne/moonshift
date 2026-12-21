@@ -3,14 +3,14 @@
 # and the transcription models. Safe to run again; finished
 # downloads are reused. The app runs this from its setup screen.
 #
-#   setup-moonshift.sh [q4|q8|lookup]    q4: 4-bit music model (default)
+#   setup-moonshift.sh [q4|q8|flash|lookup]    q4: 4-bit music model (default)
 #                                        q8: 8-bit music model
 #                                        lookup: only optional song identification
 set -euo pipefail
 scripts="${0:A:h}"
 source "$scripts/setup-common.sh"
 precision=${1:-q4}
-case "$precision" in q4|q8|lookup) ;; *) print 'Usage: setup-moonshift.sh [q4|q8|lookup]'; exit 1;; esac
+case "$precision" in q4|q8|flash|lookup) ;; *) print 'Usage: setup-moonshift.sh [q4|q8|flash|lookup]'; exit 1;; esac
 
 if [[ -n "${MOONSHIFT_INSTALL_TOOLS:-}" ]]; then
   step tools
@@ -21,7 +21,9 @@ fi
 need uv 'uv is missing. Install it with: brew install uv'
 
 if [[ "$precision" != lookup ]]; then
-  "$scripts/setup-metal.sh" "$precision"
+  if [[ "$precision" == flash ]]; then "$scripts/setup-flash.sh"
+  else "$scripts/setup-metal.sh" "$precision"
+  fi
   "$scripts/setup-covers.sh"
 fi
 

@@ -39,6 +39,9 @@ extension Studio {
             let seconds = Double(score.length) * LyricTiming.secondsPerUnit(remix.abc, unit: score.unit) / tempo
             await makeCover(from: project, title: "\(name(of: project)) · \(flavour.name) Remix", score: remix.abc) { cover in
                 cover.lyrics = remix.lyrics
+                // The remix repeats and reorders sections, so the recording's times no longer
+                // apply; its labels already follow the remixed score, and are kept.
+                cover.lyrics_timed = ""; cover.lyrics_labels = ""
                 cover.style = flavour.style
                 cover.cover_preset = "\(flavour.name) remix"
                 cover.tempo = tempo

@@ -74,7 +74,7 @@ if $packaged; then
   cp "$engine" "$app/Contents/Helpers/audiocpp_cli"
   cp "$uv" "$app/Contents/Helpers/uv"
   mkdir -p "$app/Contents/Resources/studio" "$app/Contents/Resources/scripts"
-  cp studio/*.py "$app/Contents/Resources/studio/"
+  cp studio/*.py studio/deformer_mlx.cpp "$app/Contents/Resources/studio/"
   cp scripts/setup-*.sh scripts/patch-metal-progress.py "$app/Contents/Resources/scripts/"
   cp LICENSE THIRD_PARTY_NOTICES.md "$app/Contents/Resources/"
 else
@@ -98,6 +98,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>NSHighResolutionCapable</key><true/>
   <key>NSHumanReadableCopyright</key><string>© $(date +%Y) Alan Bradburne. Free software under the GNU GPL v3 or later.</string>
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+  <key>NSMicrophoneUsageDescription</key><string>Record a melody when you press Record so Moonshift can transcribe it on this Mac.</string>
   <key>NSSpeechRecognitionUsageDescription</key><string>Moonshift listens to a take's vocals on this Mac to time the words of its lyric video.</string>
   $location
   <key>StudioPort</key><integer>${MOONSHIFT_PORT:-8766}</integer>
@@ -111,7 +112,7 @@ if $notarize; then
   for helper in "$app"/Contents/Helpers/*(N); do
     codesign --force --options runtime --timestamp --sign "$identity" "$helper"
   done
-  codesign --force --options runtime --timestamp --sign "$identity" "$app"
+  codesign --force --entitlements native/Resources/Microphone.entitlements --options runtime --timestamp --sign "$identity" "$app"
   codesign --verify --strict "$app"
   ditto -c -k --keepParent "$app" "$work/Moonshift.zip"
   asc --profile "$profile" notarization submit --file "$work/Moonshift.zip" --wait
@@ -133,9 +134,9 @@ if $notarize; then
   fi
 elif security find-identity -v -p codesigning | grep -qF "$identity"; then
   # A stable signature lets macOS remember permissions across rebuilds.
-  codesign --force --options runtime --sign "$identity" "$app"
+  codesign --force --entitlements native/Resources/Microphone.entitlements --options runtime --sign "$identity" "$app"
 else
-  codesign --force --sign - "$app"
+  codesign --force --entitlements native/Resources/Microphone.entitlements --sign - "$app"
 fi
 rm -rf "$work"
 print "Built $PWD/$app"

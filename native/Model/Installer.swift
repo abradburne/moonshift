@@ -75,7 +75,7 @@ import Observation
     static func downloadLabel(_ quality: Quality) -> String {
         "about \(Int((Double(downloadSize(quality)) / 1e9).rounded())) GB"
     }
-    private static func musicBytes(_ quality: Quality) -> Int64 { (quality == .standard ? 2_665_641_504 : 4_264_195_616) + 265_218_656 }
+    private static func musicBytes(_ quality: Quality) -> Int64 { quality == .flash ? 10_900_000_000 : (quality == .standard ? 2_665_641_504 : 4_264_195_616) + 265_218_656 }
     private static let transcriptionBytes: Int64 = 2_759_254_075
 
     func checkTools() {
@@ -97,9 +97,9 @@ import Observation
         let lookup = Step(id: "lookup", title: "Song identification", detail: "A small helper for optional online lookup")
         guard case .engines(let quality) = plan else { return [lookup] }
         let tools = installingTools ? [Step(id: "tools", title: "Developer tools", detail: "Installs \(installableTools.map(\.name).joined(separator: ", ")) with Homebrew")] : []
-        let engine = helpers == nil ? [Step(id: "engine", title: "Music engine", detail: "Compiled for your Mac's GPU · takes a few minutes")] : []
+        let engine = quality == .flash ? [Step(id: "flash-runtime", title: "ACE Music V1 Flash", detail: "Isolated MLX environment")] : helpers == nil ? [Step(id: "engine", title: "Music engine", detail: "Compiled for your Mac's GPU · takes a few minutes")] : []
         return tools + engine + [
-            Step(id: "music", title: "Music model", detail: "YuE2 \(quality.bits) · \(Self.musicBytes(quality).formatted(.byteCount(style: .file)))"),
+            Step(id: "music", title: "Music model", detail: "\(quality == .flash ? "ACE Flash" : "YuE2") \(quality.bits) · \(Self.musicBytes(quality).formatted(.byteCount(style: .file)))"),
             Step(id: "transcriber-runtime", title: "Transcription runtime", detail: "PyTorch, in its own environment"),
             Step(id: "transcriber", title: "Transcription models", detail: "SheetSage2 and MERT · \(Self.transcriptionBytes.formatted(.byteCount(style: .file)))"),
             lookup
@@ -236,7 +236,11 @@ import Observation
         let targets: ([URL], Int64)
         switch steps[index].id {
         case "music":
-            let weight = quality == .standard ? "yue2-3b-q4_0.gguf" : "yue2-3b-q8_0.gguf"
+            if quality == .flash {
+                targets = ([models.appendingPathComponent("ACE-Music-V1-Flash")], Self.musicBytes(quality))
+                break
+            }
+            let weight = quality.weights
             let folder = models.appendingPathComponent("YuE2-GGUF")
             targets = ([folder.appendingPathComponent(weight), folder.appendingPathComponent("yue2-vae-f16.gguf"), folder.appendingPathComponent(".cache")], Self.musicBytes(quality))
         case "transcriber":

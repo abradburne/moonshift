@@ -5,12 +5,15 @@ import SwiftUI
 struct ArtworkView: View {
     var url: URL?
     var size: CGFloat
+    var identity = ""
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: max(4, size * 0.14), style: .continuous)
         Group {
             if let url, let image = Artwork.image(at: url) {
                 Image(nsImage: image).resizable().interpolation(.high).scaledToFill()
+            } else if !identity.isEmpty {
+                RecordSleeve(key: identity)
             } else {
                 LinearGradient(colors: [Theme.cool.opacity(0.32), Theme.accent.opacity(0.28)], startPoint: .topLeading, endPoint: .bottomTrailing)
                     .overlay { MoonMark(size: size * 0.5).opacity(0.85) }
@@ -27,9 +30,10 @@ struct ArtworkWell: View {
     var studio: Studio
     var size: CGFloat
     @State private var playground = false
+    @State private var local = false
 
     var body: some View {
-        ArtworkView(url: studio.artworkURL(of: studio.project), size: size)
+        ArtworkView(url: studio.artworkURL(of: studio.project), size: size, identity: studio.project.id)
             .overlay(alignment: .bottomTrailing) {
                 Menu { options } label: { Image(systemName: "pencil.circle.fill").font(.title3).symbolRenderingMode(.palette).foregroundStyle(Theme.onAccent, Theme.accent) }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
@@ -37,11 +41,13 @@ struct ArtworkWell: View {
                     .help("Change the cover's image")
             }
             .contextMenu { options }
+            .sheet(isPresented: $local) { LocalArtwork(studio: studio) }
             .modifier(PlaygroundSheet(isPresented: $playground, ideas: studio.artworkIdeas) { url in Task { await studio.setArtwork(url) } })
             .accessibilityLabel("Cover image")
     }
 
     @ViewBuilder private var options: some View {
+        Button("Generate Cover Locally…", systemImage: "photo.badge.sparkles") { local = true }
         if PlaygroundSheet.isSupported {
             Button("Create in Image Playground…", systemImage: "wand.and.sparkles") { playground = true }
         }

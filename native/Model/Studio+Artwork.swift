@@ -21,6 +21,12 @@ extension Studio {
             guard let image = NSImage(contentsOf: url), let png = Artwork.square(image) else {
                 throw ServiceError("This image could not be read.")
             }
+            await applyArtwork(png)
+        } catch { report(error, title: "This image could not be used") }
+    }
+
+    func applyArtwork(_ png: Data) async {
+        do {
             let relative = try service.saveArtwork(png)
             let replaced = project.artwork
             project.artwork = relative

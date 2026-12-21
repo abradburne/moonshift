@@ -3,8 +3,11 @@ import SwiftUI
 /// Step two: the sound of the cover, who sings it, and how closely it follows the original.
 struct StyleStep: View {
     @Bindable var studio: Studio
+    @State private var building = false
+    @State private var suggesting = false
     @State private var naming: PresetName?
-    @AppStorage("ShowsAllPresets") private var showsAllPresets = false
+    @State private var family = "essentials"
+    @State private var query = ""
 
     /// A preset being named: a new one, or an existing one being renamed.
     struct PresetName: Identifiable {
@@ -15,25 +18,28 @@ struct StyleStep: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 26) {
-            StepHeading(title: "Choose its new sound")
+            HStack {
+                StepHeading(title: "Shape the sound")
+                Spacer()
+                Button { suggesting = true } label: { Label("Try 3 Styles…", systemImage: "square.stack.3d.up") }
+                    .buttonStyle(.quiet).disabled(studio.locked)
+                    .help("Compare three arrangements or ask for suggestions based on this song")
+                Button { building = true } label: { Label("Style Builder…", systemImage: "slider.horizontal.3") }
+                    .buttonStyle(.quiet).disabled(studio.locked)
+                    .help("Build a custom style from genre, mood, instruments and production")
+            }
             if studio.activeJob != nil { LockedBanner(studio: studio) }
 
             Group {
                 presets
                 style
                 singer
-                fidelity
+                if !studio.project.isOriginal { fidelity }
             }
             .disabled(studio.locked)
-
-            StepFooter(hint: studio.project.hasStyle ? nil : "Describe the style") {
-                Button("Back") { studio.step = .song }.buttonStyle(.quiet)
-                Button("Continue") { studio.step = .create }
-                    .buttonStyle(.primary)
-                    .disabled(!studio.project.hasStyle)
-                    .keyboardShortcut(.defaultAction)
-            }
         }
+        .sheet(isPresented: $suggesting) { ArrangementLab(studio: studio) }
+        .sheet(isPresented: $building) { StyleBuilder(studio: studio) }
         .sheet(item: $naming) { PresetNameSheet(studio: studio, naming: $0) }
     }
 
@@ -41,33 +47,56 @@ struct StyleStep: View {
 
     private var presets: some View {
         let selected = studio.selectedPreset
-        let essentials = CoverPreset.families[0], more = CoverPreset.families.dropFirst()
-        var sections = [(title: essentials.title, presets: studio.presets.presets(in: essentials))]
-        if !studio.presets.custom.isEmpty { sections.append(("Your presets", studio.presets.custom)) }
-        if showsAllPresets {
-            sections += more.map { ($0.title, studio.presets.presets(in: $0)) }
-        } else if let selected, !sections.contains(where: { $0.presets.contains(selected) }) {
-            // A preset picked from a tucked-away family stays in view.
-            sections[0].presets.append(selected)
+        let families = CoverPreset.families
+        let term = query.trimmed
+        let items: [CoverPreset]
+        if !term.isEmpty {
+            items = studio.presets.presets.filter {
+                $0.name.localizedStandardContains(term) || $0.style.localizedStandardContains(term)
+            }
+        } else if let section = families.first(where: { $0.id == family }) {
+            items = studio.presets.presets(in: section)
+        } else if family == "custom" {
+            items = studio.presets.custom
+        } else {
+            items = studio.presets.presets
         }
-        return VStack(alignment: .leading, spacing: 18) {
-            ForEach(sections, id: \.title) { section in
-                VStack(alignment: .leading, spacing: 8) {
-                    if sections.count > 1 {
-                        Text(section.title).font(.callout.weight(.semibold)).foregroundStyle(.secondary)
-                    }
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 158), spacing: 10)], spacing: 10) {
-                        ForEach(section.presets) { presetTile($0, selected: $0 == selected) }
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                Text("Presets").font(.title3.weight(.semibold))
+                Picker("Style family", selection: $family) {
+                    ForEach(families) { Text($0.title).tag($0.id) }
+                    Divider()
+                    if !studio.presets.custom.isEmpty { Text("My presets").tag("custom") }
+                    Text("All styles").tag("all")
+                }
+                .labelsHidden().fixedSize().onChange(of: family) { query = "" }
+                Spacer(minLength: 0)
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("Search all styles", text: $query).textFieldStyle(.plain)
+                    if !query.isEmpty {
+                        Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                            .buttonStyle(.plain).accessibilityLabel("Clear style search")
                     }
                 }
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .frame(maxWidth: 210).background(Theme.surface, in: Capsule())
             }
-            Button {
-                withAnimation(.easeOut(duration: 0.2)) { showsAllPresets.toggle() }
-            } label: {
-                Label(showsAllPresets ? "Fewer styles" : "\(more.reduce(0) { $0 + $1.presets.count }) more styles",
-                      systemImage: showsAllPresets ? "chevron.up" : "chevron.down")
+            if items.isEmpty {
+                Text("No matches. Try another genre or describe your own style below.").foregroundStyle(.secondary)
             }
-            .buttonStyle(.quiet)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 198), spacing: 10)], spacing: 10) {
+                ForEach(items) { presetTile($0, selected: $0 == selected) }
+            }
+        }
+        .onChange(of: studio.lookupToken, initial: true) { _, _ in
+            query = ""
+            family = families.first(where: { group in group.presets.contains { $0.id == selected?.id } })?.id
+                ?? (selected == nil ? "essentials" : "custom")
+        }
+        .onChange(of: studio.presets.custom.isEmpty) { _, empty in
+            if empty && family == "custom" { family = "essentials" }
         }
     }
 
@@ -83,6 +112,8 @@ struct StyleStep: View {
             .padding(.horizontal, 9).frame(height: 44)
         }
         .buttonStyle(TileButtonStyle(selected: selected, tint: color))
+        .help(preset.name + " · " + preset.style)
+        .accessibilityAddTraits(selected ? .isSelected : [])
         .contextMenu {
             Button("Rename…", systemImage: "pencil") { naming = PresetName(existing: preset, text: preset.name) }
             Button("Update with Current Style", systemImage: "arrow.triangle.2.circlepath") {
@@ -133,7 +164,7 @@ struct StyleStep: View {
     private var singer: some View {
         VStack(alignment: .leading, spacing: 12) {
             SectionTitle("Singer")
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 158), spacing: 10)], spacing: 10) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 198), spacing: 10)], spacing: 10) {
                 ForEach(Voice.all) { voice in
                     Button {
                         studio.project.voice = voice.id
@@ -144,7 +175,7 @@ struct StyleStep: View {
                             Image(systemName: voice.symbol).font(.system(size: 13)).foregroundStyle(voice.color)
                                 .frame(width: 28, height: 28).background(voice.color.opacity(0.16), in: Circle())
                             VStack(alignment: .leading, spacing: 1) {
-                                Text(voice.name).fontWeight(.medium)
+                                Text(voice.name).fontWeight(.medium).lineLimit(1).minimumScaleFactor(0.85)
                                 Text(voice.character).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             }
                             Spacer(minLength: 0)

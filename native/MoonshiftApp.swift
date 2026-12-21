@@ -9,8 +9,8 @@ import SwiftUI
         // The engine runs inside the app, so a cover in progress would be lost.
         if studio.jobs.contains(where: \.active) {
             let alert = NSAlert()
-            alert.messageText = "A cover is still being created"
-            alert.informativeText = "Quitting now stops it. Takes that already finished are kept."
+            alert.messageText = "There’s work in the queue"
+            alert.informativeText = "Quitting stops active and queued jobs. Takes that already finished are kept."
             alert.addButton(withTitle: "Keep Working")
             alert.addButton(withTitle: "Quit Anyway")
             if alert.runModal() == .alertFirstButtonReturn { return .terminateCancel }
@@ -42,6 +42,14 @@ import SwiftUI
         }
         .defaultSize(width: 1120, height: 800)
         .commands {
+            CommandGroup(replacing: .appInfo) {
+                Button("About Moonshift") {
+                    let credits = NSAttributedString(string: "ACE Music", attributes: [
+                        .link: URL(string: "https://acemusic.ai")!, .font: NSFont.systemFont(ofSize: 13)
+                    ])
+                    NSApp.orderFrontStandardAboutPanel(options: [.credits: credits])
+                }
+            }
             if studio.updater.enabled {
                 CommandGroup(after: .appInfo) {
                     Button("Check for Updates…") { Task { await studio.updater.check() } }
@@ -50,19 +58,36 @@ import SwiftUI
             CommandGroup(replacing: .newItem) {
                 Button("New Cover") { Task { await studio.newCover() } }
                     .keyboardShortcut("n").disabled(!studio.isReady)
-                Button("Choose Song…") { studio.chooseSong() }
-                    .keyboardShortcut("o").disabled(!studio.isReady || studio.locked)
+                Button("New Song") { Task { await studio.newOriginal() } }
+                    .keyboardShortcut("n", modifiers: [.command, .shift]).disabled(!studio.isReady)
+                Button("Choose Song…") {
+                    studio.navigate(to: .song)
+                    studio.chooseSong()
+                }
+                    .keyboardShortcut("o").disabled(!studio.isReady || studio.locked || studio.project.isOriginal)
                 Divider()
-                Button("Duplicate Cover") { Task { await studio.duplicate(studio.project) } }
+                Button("Save Project") { Task { await studio.save() } }
+                    .keyboardShortcut("s").disabled(!studio.isReady || !studio.hasUnsavedChanges)
+                Button("Duplicate Project") { Task { await studio.duplicate(studio.project) } }
                     .keyboardShortcut("d").disabled(!studio.isReady || !studio.hasContent)
             }
-            CommandMenu("Cover") {
-                ForEach(CoverStep.allCases) { step in
-                    Button(step.title) { studio.step = step }
-                        .keyboardShortcut(KeyEquivalent(Character("\(step.rawValue + 1)")))
-                }
+            CommandMenu("Project") {
+                Button("Switch Project…") { studio.showProjectSwitcher = true }
+                    .keyboardShortcut("k")
+                    .disabled(!studio.isReady || studio.showsOnboarding || studio.showProjectSwitcher)
                 Divider()
-                Button("Create Cover") { Task { await studio.createCover() } }
+                ForEach(CoverStep.allCases) { step in
+                    Button(step.title) { studio.navigate(to: step) }
+                        .keyboardShortcut(KeyEquivalent(Character("\(step.rawValue + 1)")))
+                        .disabled(!studio.isReady || studio.showsOnboarding)
+                }
+                Button("Queue") { studio.showingQueue = true }
+                    .keyboardShortcut("4").disabled(!studio.isReady || studio.showsOnboarding)
+                Divider()
+                Button(studio.project.isOriginal ? "Create Original" : "Create Cover") {
+                    studio.navigate(to: .create)
+                    Task { await studio.createCover() }
+                }
                     .keyboardShortcut(.return, modifiers: .command).disabled(!studio.canCreate)
                 Button(studio.player.playing ? "Pause" : "Play") { studio.player.toggle() }
                     .keyboardShortcut("p").disabled(!studio.player.isLoaded)

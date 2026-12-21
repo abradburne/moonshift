@@ -23,6 +23,8 @@ struct Paths {
     var engineLock: URL { root.appendingPathComponent(".runtime/model-job.lock") }
     var temporary: URL { root.appendingPathComponent(".cache/tmp") }
     var coversPython: URL { root.appendingPathComponent(".covers-venv/bin/python") }
+    var flashPython: URL { root.appendingPathComponent(".runtime/flash-venv/bin/python") }
+    var flashModels: URL { models.appendingPathComponent("ACE-Music-V1-Flash") }
     var lookupPython: URL { root.appendingPathComponent(".lookup-venv/bin/python") }
 
     /// The packaged app ships the music engine prebuilt; a checkout builds its own.
@@ -42,6 +44,14 @@ struct Paths {
     private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
 
     func installed(_ engine: String) -> Bool {
+        if StemModel(rawValue: engine) != nil || ["mix", "smooth", "enhance", "apollo", "step-base", "step-xl"].contains(engine) { return editInstalled(engine) }
+        if engine == Quality.flash.rawValue {
+            return FileManager.default.isExecutableFile(atPath: flashPython.path)
+                && [Quality.flash.weights, "lm-mlx-4bit/config.json", "drafter/model.safetensors",
+                    "drafter/config.json", "dit/config.json", "decoder/config.json",
+                    "dit/weights.safetensors", "dit/tokenizer/tokenizer.json", "decoder/weights.safetensors"]
+                    .allSatisfy { exists(flashModels.appendingPathComponent($0)) }
+        }
         let weights = (Quality(rawValue: engine) ?? .high).weights
         let sidecars = ["yue2-model-config.json", "yue2-generation-config.json", "yue2-qwen.tiktoken", "yue2-vae-config.json"]
         return FileManager.default.isExecutableFile(atPath: self.engine.path)

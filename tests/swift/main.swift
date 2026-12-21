@@ -2,6 +2,414 @@ import AVFoundation
 import Darwin
 import Foundation
 
+await test("Waveform zoom clamps to audio and reads real detail at the visible offset") {
+    let full = RepairViewport(duration: 300, center: 150, span: 300)
+    let fit = full.zoom(6, start: 100, end: 104)
+    check(fit.offset == 99 && fit.span == 6)
+    check(fit.zoom(1, start: 100, end: 104).offset == 99.5)
+    check(full.zoom(6, start: 0, end: 4).offset == 0)
+    check(full.zoom(6, start: 296, end: 300).offset == 294)
+    check(fit.zoom(600, start: 100, end: 104) == full)
+    let drag = RepairDrag(start: 100, end: 104, duration: 300, scale: 80, x: fit.offset * 80 + 74)
+    check(drag.bounds(translation: 4) == (100.05, 104))
+    let file = try temporaryLibrary().data.appendingPathComponent("detail.wav")
+    try writeTone(file, seconds: 2, rate: 48000, channels: 2, silentFirstHalf: true)
+    let early = try RepairViewport(duration: 2, center: 0, span: 1).peaks(file)
+    let late = try RepairViewport(duration: 2, center: 2, span: 1).peaks(file)
+    check(early.count == 512 && early.allSatisfy { $0 == 0 })
+    check(late.count == 512 && late.allSatisfy { $0 > 0 })
+}
+
+await test("Waveform grips trim, move and redraw while keeping a playable range") {
+    func range(_ x: Double, _ delta: Double) -> (Double, Double) {
+        RepairDrag(start: 10, end: 20, duration: 60, scale: 5, x: x).bounds(translation: delta)
+    }
+    check(range(44, 10) == (12, 20))
+    check(range(106, -10) == (10, 18))
+    check(range(44, 90) == (19.5, 20))
+    check(range(106, -90) == (10, 10.5))
+    check(range(75, 15) == (13, 23))
+    check(range(75, -120) == (0, 10))
+    check(range(75, 300) == (50, 60))
+    check(range(250, -50) == (40, 50))
+    check(range(299, 10) == (59.5, 60))
+    check(range(0, 1) == (0, 0.5))
+    let tiny = RepairDrag(start: 100, end: 100.5, duration: 600, scale: 0.75, x: 82)
+    check(tiny.bounds(translation: 3) == (100, 104.5))
+}
+
+await test("Auto Enhance snapshots a preset, keeps originals and queues one child per take") {
+    let suite = "MoonshiftTests-" + UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    check(AutoEnhance.preference(defaults) == nil)
+    defaults.set(true, forKey: AutoEnhance.enabledKey)
+    let library = try temporaryLibrary()
+    var request = JobRequest(kind: "generate", project: song { $0.takes = 2 })
+    request.autoEnhance = AutoEnhance.preference(defaults)
+    check(request.autoEnhance == AutoEnhance(mode: .polish, vocals: true, percent: 60))
+    let original = try library.createJob(request, advisory: true)
+    defaults.set("Smooth", forKey: AutoEnhance.modeKey)
+    check(AutoEnhance.preference(defaults)?.vocals == false)
+    check(try JSONDecoder().decode(JobRequest.self, from: JSONEncoder().encode(request)) == request)
+    var tracks: [AudioTrack] = []
+    for n in 1...2 {
+        let path = try imported(library, "test-\(n).wav")
+        tracks.append(AudioTrack(name: "Take", audio: path, flac: path, duration: 30, waveform: [], seed: n, abc: "", truncated: false))
+    }
+    library.enqueueEnhancements(for: original.id)
+    check(library.jobs.count == 1)
+    library.update(original.id, status: "complete") { $0.result.tracks = tracks }
+    library.enqueueEnhancements(for: original.id)
+    check(try library.job(original.id).tracks == tracks)
+    let children = library.jobs.filter { $0.request.edit != nil }
+    check(children.count == 2)
+    check(Set(children.compactMap { $0.request.parentAudio }) == Set(tracks.map(\.audio)))
+    for child in children {
+        check(child.estimate?.advisoryMemory == true)
+        check(child.request.edit?.title == "Polish · Vocals · 60%")
+        check(child.request.estimateKind == "apollo" && child.request.project.takes == 1)
+        check(!child.request.canAutoEnhance && child.request.autoEnhance == nil)
+        _ = try library.cancelJob(child.id)
+    }
+    check(try library.job(original.id).status == "complete")
+    library.memory = { MemoryState(total_gib: 36, available_gib: 11, free_gib: 2, limit_gib: 21.6, reserve_gib: 6) }
+    let pending = try library.createJob(request.enhancementRequest(for: tracks[0])!)
+    check(pending.status == "queued" && pending.estimate?.waitingForMemory == true)
+    request.fullSong = request.project
+    check(!request.canAutoEnhance)
+    request.fullSong = nil
+    request.melodyOnly = true
+    check(!request.canAutoEnhance)
+}
+
+await test("Enhance preserves preview settings and uses the original residual for vocals") {
+    let library = try temporaryLibrary()
+    var edit = TakeEdit(action: .enhance, parent: "original.flac", strength: 0.6, enhancement: .restore,
+                        previewID: UUID(), vocalsOnly: true, end: 1)
+    try edit.validate()
+    check(try JSONDecoder().decode(TakeEdit.self, from: JSONEncoder().encode(edit)) == edit)
+    check(edit.title == "Restore · Vocals · 60%")
+    edit.enhancement = .smooth
+    checkThrows { try edit.validate() }
+    edit.vocalsOnly = false
+    try edit.validate()
+    edit.previewID = nil
+    checkThrows { try edit.validate() }
+    let song = library.data.appendingPathComponent("song.wav")
+    let voice = library.data.appendingPathComponent("voice.wav")
+    let result = library.data.appendingPathComponent("residual.wav")
+    try writeTone(song, seconds: 1, rate: 48000, channels: 2)
+    try writeTone(voice, seconds: 1, rate: 48000, channels: 2, silentFirstHalf: true)
+    try AudioMaster.mix([(song, 1), (voice, -1), (voice, 1)], to: result, protectPeaks: true)
+    check(try AudioMaster.identical(song, result))
+}
+
+await test("Smooth attenuates bright tones, preserves bass and links stereo") {
+    func gain(_ hz: Double, _ strength: Double) -> Double {
+        var filter = StereoSmoother()
+        var input = 0.0, output = 0.0, error = 0.0
+        for i in 0..<24000 {
+            let x = 0.2 * sin(Double(i) * 2 * .pi * hz / 48000)
+            let (l, r) = filter.process(x, -x * 0.5, strength: strength)
+            error = max(error, abs(l + r * 2))
+            if i >= 12000 { input += x*x; output += l*l }
+        }
+        check(error < 1e-10)
+        return sqrt(output / input)
+    }
+    check(abs(gain(100, 1) - 1) < 0.001)
+    check(gain(5900, 0.6) < 0.85)
+    check(gain(12500, 1) < gain(12500, 0.3))
+    var edit = TakeEdit(action: .smooth, parent: "take.flac", strength: 0.6, end: 30)
+    try edit.validate()
+    check(edit.engine == "smooth")
+    edit.strength = 1.1
+    checkThrows { try edit.validate() }
+}
+
+await test("stem model selection survives saving, old jobs resolve to Demucs, mixes support 12 parts") {
+    var edit = TakeEdit(action: .stems, parent: "take.flac", end: 12)
+    let old = try JSONDecoder().decode(TakeEdit.self, from: JSONEncoder().encode(edit))
+    check(old.splitter == .demucs && old.engine == "stems")
+    for model in StemModel.allCases {
+        edit.stemModel = model
+        try edit.validate()
+        check(edit.engine == model.rawValue)
+        check(try JSONDecoder().decode(TakeEdit.self, from: JSONEncoder().encode(edit)) == edit)
+        check(Set(model.parts).count == (model == .demucs ? 6 : 12))
+    }
+    edit.action = .mix
+    edit.parts = Dictionary(uniqueKeysWithValues: edit.splitter.parts.map { ($0, $0 + ".flac") })
+    edit.levels = edit.parts.mapValues { _ in 0.5 }
+    try edit.validate()
+    check(edit.retainedParts(for: "mix/audio.wav").count == 12)
+    edit.parts["extra"] = "extra.flac"
+    edit.levels["extra"] = 1
+    checkThrows { try edit.validate() }
+}
+
+await test("DeFormer retains the requested processor and the same checkpoint for both backends") {
+    let paths = try temporaryLibrary().paths
+    for model in [StemModel.small, .medium] {
+        var edit = TakeEdit(action: .stems, parent: "take.flac", end: 4, stemModel: model)
+        check(edit.splitBackend == .cpu)
+        for backend in [StemBackend.mlx, .cpu] {
+            edit.stemBackend = backend
+            let saved = try JSONDecoder().decode(TakeEdit.self, from: JSONEncoder().encode(edit))
+            check(saved.splitBackend == backend && saved.splitter == model)
+            let args = paths.deformerArguments(model, backend: saved.splitBackend, input: paths.root, output: paths.data)
+            check(args.firstIndex(of: "--device").map { args[$0 + 1] } == backend.rawValue)
+            check(args.firstIndex(of: "--ckpt").map { args[$0 + 1] } == paths.checkpoint(model).path)
+        }
+        edit.stemModel = .demucs
+        edit.stemBackend = .mlx
+        check(edit.splitBackend == .cpu)
+    }
+    check(!paths.deformerMLXInstalled)
+}
+
+await test("versioned edits validate model, time, stem levels and per-take parent") {
+    var job = JobRequest(kind: "generate", project: song { $0.takes = 1 })
+    var edit = TakeEdit(action: .repaint, parent: "original.flac", start: 10, end: 16, prompt: "quiet piano")
+    job.edit = edit
+    try job.validate()
+    check(job.estimateKind == "step-base")
+    check(try JSONDecoder().decode(JobRequest.self, from: JSONEncoder().encode(job)) == job)
+    let library = try temporaryLibrary()
+    checkThrows { _ = try library.createJob(job) }
+    edit.model = "xl"
+    job.edit = edit
+    check(job.estimateKind == "step-xl")
+    edit.start = edit.end
+    checkThrows { try edit.validate() }
+    edit.start = 0
+    edit.action = .lego
+    checkThrows { try edit.validate() }
+    edit.layer = "drums"
+    try edit.validate()
+    edit.action = .mix
+    edit.parts = ["backing": "a", "drums": "b"]
+    edit.levels = ["drums": 0, "backing": 0]
+    checkThrows { try edit.validate() }
+    edit.levels["drums"] = 1
+    edit.locks = ["guitar"]
+    checkThrows { try edit.validate() }
+    edit.locks = ["drums"]
+    try edit.validate()
+    let a = library.data.appendingPathComponent("a.wav"), b = library.data.appendingPathComponent("b.wav")
+    let output = library.data.appendingPathComponent("mixed.wav")
+    try writeTone(a, seconds: 1, rate: 48000, channels: 2)
+    try writeTone(b, seconds: 1, rate: 48000, channels: 2, silentFirstHalf: true)
+    try AudioMaster.mix([(a, 0), (b, 1)], to: output)
+    check(try AudioMaster.identical(output, b))
+}
+
+await test("MIDI has separate playable voices, a conductor, tempo and section markers") {
+    let abc = "X:1\nM:4/4\nL:1/4\nQ:1/4=120\nV: Vocal\nV: Ins\nK:C\n% verse\nV: Vocal\nC-D E F |\nV: Ins\nG2 A2 |"
+    let score = try Score(abc)
+    let file = try score.midiFile(abc: abc, program: 24)
+    check(file.starts(with: Array("MThd".utf8)))
+    check(file[11] == 3)
+    check(file.range(of: Data([255,81,3,7,161,32])) != nil)
+    check(file.range(of: Data("verse".utf8)) != nil)
+    check(file.range(of: Data([192,24])) != nil)
+    check(try score.midiFile(abc: abc, program: 0) != file)
+}
+
+await test("ACE checkpoints, melody audio, repairs and lyric sidecars") {
+    let library = try temporaryLibrary()
+    let abc = "X:1\nM:4/4\nL:1/4\nQ:1/4=120\nK:C\nC D E F |"
+    let events = try [["event": "abc", "text": "partial"], ["event": "abc", "text": abc], ["event": "status"]]
+        .map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) }.joined(separator: "\n")
+    check(MusicRender.lastScore(Data(events.utf8)) == abc)
+    let original = library.data.appendingPathComponent("melody.wav")
+    let new = library.data.appendingPathComponent("other.wav")
+    let fixed = library.data.appendingPathComponent("fixed.wav")
+    try MelodySound.write(abc, to: original)
+    check(try AVAudioFile(forReading: original).length == 96000)
+    try writeTone(new, seconds: 2, rate: 48000)
+    let patch = TakePatch(audio: "melody.wav", start: 0.5, end: 1.5)
+    try patch.apply(original: original, replacement: new, to: fixed)
+    func samples(_ url: URL) throws -> [Float] {
+        let f = try AVAudioFile(forReading: url)
+        let buffer = AVAudioPCMBuffer(pcmFormat: f.processingFormat, frameCapacity: 96000)!
+        try f.read(into: buffer)
+        return Array(UnsafeBufferPointer(start: buffer.floatChannelData![0], count: Int(buffer.frameLength)))
+    }
+    let before = try samples(original), after = try samples(fixed)
+    check(before.count == after.count && before.prefix(24000) == after.prefix(24000))
+    check(before.suffix(24000) == after.suffix(24000))
+    check(before[30000..<70000] != after[30000..<70000])
+    let lrc = LyricTiming.sidecar(lyrics: "[Verse]\nBlue sky\nRed sun", score: "", duration: 6, heard: [])
+    check(lrc == "[00:00.00]Blue sky\n[00:03.00]Red sun")
+    var request = JobRequest(kind: "generate", project: song { $0.engine = "ace-flash" })
+    request.patch = patch
+    checkThrows { try request.validate() }
+    request.flashScore = abc
+    try request.validate()
+    check(try JSONDecoder().decode(JobRequest.self, from: JSONEncoder().encode(request)) == request)
+    checkThrows { _ = try library.createJob(request) }
+    request.melodyOnly = true
+    checkThrows { try request.validate() }
+}
+
+await test("sidebar grouping links imports without merging covers") {
+    var a = Project()
+    a.cover_source = "imports/one"
+    a.song_title = "Paper Satellites"
+    a.song_artist = "Moonshift"
+    var b = a
+    b.cover_source = "imports/two"
+    b.song_title = " paper  SATELLITES "
+    var c = b
+    c.cover_source = "imports/three"
+    c.song_artist = ""
+    var d = a
+    d.cover_source = "imports/four"
+    d.song_artist = "Someone else"
+    let projects = [a, b, c, d, Project()]
+    let hashes = [b.cover_source: "identical", c.cover_source: "identical"]
+    let keys = SourceGroups.keys(projects, fingerprints: hashes)
+    check(keys.count == 4 && keys[""] == nil)
+    check(keys[a.cover_source] == keys[b.cover_source])
+    check(keys[c.cover_source] == keys[b.cover_source])
+    check(keys[d.cover_source] != keys[a.cover_source])
+    check(keys == SourceGroups.keys(projects.reversed(), fingerprints: hashes))
+}
+
+await test("original songs need lyrics and style but no reference recording") {
+    let library = try temporaryLibrary()
+    var original = Project()
+    original.title = Project.untitledOriginal
+    original.app_mode = "original"
+    original.cot = "off"
+    check(!original.hasContent && original.isOriginal)
+    original.style = "Indie rock"
+    original.lyrics = "[Chorus]"
+    check(!original.hasWords && original.hasContent)
+    checkThrows { try JobRequest(kind: "generate", project: original).validate() }
+    original.lyrics = "[Verse]\nBefore\n[Pre-Chorus]\nRise\n[Chorus]\nOne\nTwo\nThree\nFour\n[Bridge]\nAfter"
+    let stored = try library.save(original)
+    check(stored.hasContent && stored.isOriginal)
+    let song = try stored.prepared(with: nil, label: true)
+    check(song.abc.isEmpty && song.cover_source.isEmpty)
+    let clip = try song.chorusPreview()
+    check(clip.lyrics.contains("Two") && !clip.lyrics.contains("Before") && !clip.lyrics.contains("Rise") && !clip.lyrics.contains("After"))
+    check(clip.max_tokens == 500 && clip.isDraftRender)
+    for quality in Quality.allCases {
+        var take = clip
+        take.engine = quality.rawValue
+        let job = try library.createJob(JobRequest(kind: "generate", project: take))
+        check(job.request.project.isOriginal)
+    }
+    let url = library.data
+    let args = MusicRender.flashArguments(paths: library.paths, project: clip, seed: 10, score: url, duration: 20, out: url)
+    check(!args.contains("--score"))
+    check(MusicRender.flashArguments(paths: library.paths, project: Project(), seed: 10, score: url, duration: 20, out: url).contains("--score"))
+    var noHook = original
+    noHook.lyrics = "[Pre-Chorus]\nNo hook"
+    checkThrows { _ = try noHook.chorusPreview() }
+    original.cover_source = "imports/file.wav"
+    checkThrows { try original.validate() }
+}
+
+await test("identical bytes across separate imports group without renaming either file") {
+    let library = try temporaryLibrary()
+    let a = try imported(library), b = try imported(library)
+    let hashes = SourceGroups.fingerprints([a, b], library: library, known: [:])
+    check(a != b && hashes.count == 2 && hashes[a] == hashes[b])
+}
+
+await test("adaptive startup requires normal pressure and measured workloads") {
+    let estimator = Estimator(installed: { _ in true }, coversInstalled: { true })
+    var current = MemoryState(total_gib: 36, available_gib: 10, free_gib: 1, limit_gib: 21.6, reserve_gib: 6)
+    let project = song()
+    check(!estimator.estimate(project, memory: current).allowed)
+    current.pressure = 1
+    check(estimator.estimate(project, memory: current).pressureAware == true)
+    check(estimator.estimate(project, kind: "transcribe", memory: current).allowed)
+    check(!estimator.estimate(song { $0.engine = "metal-q8" }, memory: current).allowed)
+    check(!estimator.estimate(song { $0.engine = "ace-flash" }, memory: current).allowed)
+    check(estimator.estimate(song { $0.engine = "ace-flash"; $0.max_tokens = 500 }, memory: current).allowed)
+    current.pressure = 2
+    check(estimator.estimate(project, memory: current).waitingForMemory == true)
+    current.available_gib = 28; current.pressure = 4
+    check(!estimator.estimate(project, memory: current).allowed)
+}
+
+await test("interactive Flash renders can proceed below the recommendation without weakening live limits") {
+    let library = try temporaryLibrary(available: 11)
+    let runner = JobRunner(library: library)
+    library.onQueued = { _ in }
+    let flash = song { $0.engine = "ace-flash"; $0.max_tokens = 4500 }
+    let request = JobRequest(kind: "generate", project: flash)
+    checkThrows { _ = try library.createJob(request) }
+    let forecast = library.queuedEstimate(flash, advisory: true)
+    check(forecast.allowed && forecast.memoryWarning != nil && forecast.reason.isEmpty)
+    check(forecast.waitingForMemory != true && forecast.processBudget == 21.6)
+    let job = try library.createJob(request, advisory: true)
+    let saved = try JSONDecoder().decode(Job.self, from: JSONEncoder().encode(job))
+    check(saved.estimate?.advisoryMemory == true)
+    if let (lease, current) = try runner.readyEngine(job.id, grace: 0) {
+        check(current.allowed && current.memoryWarning != nil && current.processBudget == 21.6)
+        flock(lease, LOCK_UN); close(lease)
+    } else { check(false, "advisory job did not launch") }
+    library.memory = { MemoryState(total_gib: 36, available_gib: 29, free_gib: 2, limit_gib: 21.6, reserve_gib: 6, pressure: 1) }
+    let queued = try library.createJob(request, advisory: true)
+    check(queued.estimate?.memoryWarning == nil)
+    library.memory = { MemoryState(total_gib: 36, available_gib: 5, free_gib: 1, limit_gib: 21.6, reserve_gib: 6, pressure: 1) }
+    if let (lease, current) = try runner.readyEngine(queued.id, grace: 0) {
+        check(current.memoryWarning != nil && current.processBudget == 21.6)
+        flock(lease, LOCK_UN); close(lease)
+    } else { check(false, "memory drop blocked advisory job") }
+    check(library.queuedEstimate(flash, kind: "transcribe", advisory: true).allowed)
+    var invalid = flash
+    invalid.lyrics = String(repeating: "x", count: 4097)
+    check(!library.queuedEstimate(invalid, advisory: true).allowed)
+    library.estimator.installed = { _ in false }
+    check(!library.queuedEstimate(flash, advisory: true).allowed)
+    library.estimator.installed = { _ in true }
+    library.memory = { MemoryState(total_gib: 36, available_gib: 11, free_gib: 1, limit_gib: 21.6, reserve_gib: 6, pressure: 4) }
+    check(!library.queuedEstimate(flash, advisory: true).allowed)
+    checkThrows { _ = try runner.readyEngine(queued.id, grace: 0) }
+    library.memory = { MemoryState(total_gib: 36, available_gib: 1, free_gib: 0, limit_gib: 21.6, reserve_gib: 6, pressure: 1) }
+    check(!library.queuedEstimate(flash, advisory: true).allowed)
+}
+
+await test("a queued memory dip is cancellable, bounded and releases the engine lock") {
+    let library = try temporaryLibrary()
+    let runner = JobRunner(library: library)
+    library.onQueued = { _ in }
+    let job = try library.createJob(JobRequest(kind: "generate", project: song()))
+    library.memory = { MemoryState(total_gib: 36, available_gib: 2, free_gib: 1, limit_gib: 21.6, reserve_gib: 6) }
+    checkThrows { _ = try runner.readyEngine(job.id, grace: 0) }
+    let lowMemory = library.memory
+    var checks = 0
+    library.memory = {
+        checks += 1
+        return checks == 1 ? lowMemory() : MemoryState(total_gib: 36, available_gib: 25, free_gib: 3, limit_gib: 21.6, reserve_gib: 6)
+    }
+    if let (lease, forecast) = try runner.readyEngine(job.id, grace: 4) {
+        check(checks == 2 && forecast.allowed)
+        flock(lease, LOCK_UN); close(lease)
+    } else { check(false, "did not recover after memory dip") }
+    library.update(job.id) { $0.stage = "Queued" }
+    library.memory = lowMemory
+    let done = DispatchSemaphore(value: 0)
+    DispatchQueue.global().async {
+        defer { done.signal() }
+        _ = try? runner.readyEngine(job.id, grace: 5)
+    }
+    for _ in 0..<20 where (try? library.job(job.id))?.stage == "Queued" { usleep(50_000) }
+    check(try library.job(job.id).stage.hasPrefix("Waiting for memory"))
+    let other = open(library.paths.engineLock.path, O_RDWR)
+    check(flock(other, LOCK_EX | LOCK_NB) == 0)
+    try library.cancelJob(job.id)
+    check(done.wait(timeout: .now() + 2) == .success)
+    close(other)
+}
+
 // MARK: Lyric files
 
 await test("subtitle formats keep sung repetition") {
@@ -87,6 +495,114 @@ await test("a section with more words than notes is pointed out") {
           "\(fit?.messages ?? [])")
 }
 
+// MARK: Lyrics placed by their times
+
+await test("timed lyric files keep when each line is sung") {
+    let lrc = LyricTimes.lines(in: "[ar:Artist]\n[offset:0]\n[00:01.20]Come <00:02.00>home\n[00:04.20][01:06.5]Come &amp; stay\n[00:05.00]\n[Chorus]", extension: "lrc")
+    check(lrc == [.init(start: 1.2, text: "Come home"), .init(start: 4.2, text: "Come & stay"), .init(start: 66.5, text: "Come & stay")], "\(lrc)")
+    check(LyricTimes.lrc(lrc) == "[00:01.20]Come home\n[00:04.20]Come & stay\n[01:06.50]Come & stay")
+    // A cue's lines share out its time.
+    let srt = LyricTimes.lines(in: "1\r\n00:00:01,000 --> 00:00:03,000\r\n<i>Come home</i>\r\nStay\r\n\r\n2\r\n00:01:04,500 --> 00:01:06,000\r\nGo", extension: "srt")
+    check(srt == [.init(start: 1, text: "Come home"), .init(start: 2, text: "Stay"), .init(start: 64.5, text: "Go")], "\(srt)")
+    let vtt = LyricTimes.lines(in: "WEBVTT\n\nintro\n00:01.000 --> 00:03.000 align:start\n<v Singer>Come &amp; stay</v>", extension: "vtt")
+    check(vtt == [.init(start: 1, text: "Come & stay")], "\(vtt)")
+    let ttml = LyricTimes.lines(in: #"<tt xmlns="http://www.w3.org/ns/ttml"><body><div><p begin="00:00:01.5" end="00:00:03.5">Come home<br/>Again</p><p begin="12s">Stay</p><p>Untimed</p></div></body></tt>"#, extension: "ttml")
+    check(ttml == [.init(start: 1.5, text: "Come home"), .init(start: 2.5, text: "Again"), .init(start: 12, text: "Stay")], "\(ttml)")
+    check(LyricTimes.lines(in: "Come home", extension: "txt").isEmpty)
+}
+
+await test("edited lyrics find their lines' times by their words") {
+    let timed = "[00:01.00]Come home\n[00:03.00]Stay with me tonight\n[00:05.00]Come home\n[00:07.00]Gone"
+    // A changed word still matches; a new line has no time; a repeat takes its own.
+    let times = LyricTimes.times(for: ["Come home", "Stay with me tonight, love", "A brand new line", "Come home (oh)"], in: timed)
+    check(times == [1, 3, nil, 5], "\(times)")
+    check(LyricTimes.times(for: ["Come home"], in: "") == [nil])
+}
+
+let timedScore = """
+X:1
+M:4/4
+L:1/8
+Q:1/4=120
+V: Vocal clef=treble name="Vocal Melody"
+V: Ins clef=treble name="Ins Melody"
+K:C
+% intro
+V: Vocal
+Z2|
+V: Ins
+C8|C8|
+% verse
+V: Vocal
+cccc cccc|c4 z4|cccc cccc|c4 z4|
+V: Ins
+Z4|
+% pre-chorus
+V: Vocal
+z4 cccc|z4 cccc|
+V: Ins
+Z2|
+% chorus
+V: Vocal
+c4 d4|e8|z8|c4 d4|e8|z8|
+V: Ins
+Z6|
+% outro
+V: Vocal
+Z2|
+V: Ins
+C8|C8|]
+"""
+// Sung a second and a half before the file says, as lyric files often are.
+let timedLyrics = "Walking down the road tonight\nLooking for a little light\nHold on\nHold on\nShine on me\nShine on me"
+let lyricTimes = "[00:02.50]Walking down the road tonight\n[00:06.50]Looking for a little light\n[00:11.50]Hold on\n[00:13.50]Hold on\n[00:14.50]Shine on me\n[00:22.50]Shine on me"
+
+await test("lyric times place each line in the section it is sung in") {
+    let fit = LyricFit(lyrics: timedLyrics, score: timedScore, timed: lyricTimes)
+    check(fit?.timed == true)
+    check(fit?.sections.map(\.lines) == [0..<0, 0..<2, 2..<4, 4..<6, 6..<6], "\(fit?.sections.map(\.lines) ?? [])")
+    let labelled = LyricFit.labelled(timedLyrics, score: timedScore, timed: lyricTimes)
+    check(labelled == "[Verse]\nWalking down the road tonight\nLooking for a little light\n\n[Pre-Chorus]\nHold on\nHold on\n\n[Chorus]\nShine on me\nShine on me",
+          labelled ?? "nil")
+    // Times from another recording do not line up with this score, and are not used.
+    let elsewhere = "[00:00.00]Walking down the road tonight\n[00:00.80]Looking for a little light\n[00:01.60]Hold on\n[00:02.40]Hold on\n[00:30.00]Shine on me\n[00:31.00]Shine on me"
+    check(LyricFit(lyrics: timedLyrics, score: timedScore, timed: elsewhere)?.timed == false)
+}
+
+await test("labels naming the score's sections are followed, and the times check them") {
+    let labelled = "[Verse]\nWalking down the road tonight\nLooking for a little light\nHold on\nHold on\n\n[Chorus]\nShine on me\nShine on me"
+    // Without times the labels are trusted, leaving the pre-chorus without words.
+    let followed = LyricFit(lyrics: labelled, score: timedScore)
+    check(followed?.sections.map(\.lines) == [0..<0, 0..<4, 4..<4, 4..<6, 6..<6], "\(followed?.sections.map(\.lines) ?? [])")
+    // With them, the line the label misplaces is pointed out.
+    let checked = LyricFit(lyrics: labelled, score: timedScore, timed: lyricTimes)
+    check(checked?.problems == [], "\(checked?.problems ?? [])")
+    let wrong = "[Verse]\nWalking down the road tonight\nLooking for a little light\n\n[Chorus]\nHold on\nHold on\nShine on me\nShine on me"
+    let messages = LyricFit(lyrics: wrong, score: timedScore, timed: lyricTimes)?.messages ?? []
+    check(messages == ["“Hold on” is labelled Chorus, but the song sings it in the Pre-Chorus at 0:12."], "\(messages)")
+}
+
+await test("Moonshift's own labels are written again, and labels typed by hand are kept") {
+    var cover = Project()
+    cover.lyrics = "[Verse]\nWalking down the road tonight\nLooking for a little light\nHold on\nHold on\n\n[Chorus]\nShine on me\nShine on me"
+    cover.lyrics_timed = lyricTimes
+    cover.labelLyrics(score: timedScore)
+    check(cover.lyrics.hasPrefix("[Verse]\nWalking") && !cover.lyrics.contains("[Pre-Chorus]"), cover.lyrics)
+    check(!cover.hasOwnLabels)
+    // The same labels, written by Moonshift for an earlier take.
+    cover.lyrics_labels = "[Verse]\n[Chorus]"
+    check(cover.hasOwnLabels)
+    cover.labelLyrics(score: timedScore)
+    check(cover.lyrics.contains("[Pre-Chorus]\nHold on\nHold on"), cover.lyrics)
+    check(cover.lyrics_labels == "[Verse]\n[Pre-Chorus]\n[Chorus]" && cover.hasOwnLabels)
+    // Renaming one by hand makes them the person's own.
+    cover.lyrics = cover.lyrics.replacingOccurrences(of: "[Pre-Chorus]", with: "[Build]")
+    check(!cover.hasOwnLabels)
+    // Earlier covers have neither field.
+    let old = try JSONDecoder().decode(Project.self, from: Data(#"{"lyrics": "[Verse]\nWords"}"#.utf8))
+    check(old.lyrics_timed == "" && old.lyrics_labels == "" && !old.hasOwnLabels)
+}
+
 await test("syllables are counted in English and Japanese") {
     check(LyricFit.syllables("Close your eyes and count to three") == 7)
     check(LyricFit.syllables("My heart beats like a drum (all night)") == 6)
@@ -129,6 +645,85 @@ await test("LRCLIB results rank exact titles, the same artist and length") {
 // MARK: Estimates
 
 let memory = MemoryState(total_gib: 36, available_gib: 28, free_gib: 2, limit_gib: 21.6, reserve_gib: 6)
+
+await test("Flash is explicit, respects the score and cannot resume YuE2") {
+    var project = song { $0.engine = "ace-flash"; $0.max_tokens = 16000 }
+    let estimator = Estimator(installed: { _ in true }, coversInstalled: { true })
+    let forecast = estimator.estimate(project, memory: memory)
+    check(forecast.allowed && forecast.engine == "ace-flash" && forecast.duration_ceiling_seconds == 600)
+    check(forecast.cache_gib == 0 && forecast.peak_high_gib == 18)
+    check(estimator.engine(for: Project()) == "metal-q8")
+    checkThrows({ try JobRequest(kind: "generate", project: project, resumeFrom: "old").validate() }, containing: "cannot resume")
+    project.lyrics = String(repeating: "🎶", count: 4096)
+    check(!estimator.estimate(project, memory: memory).allowed)
+    checkThrows({ try JobRequest(kind: "generate", project: project).validate() }, containing: "4,096")
+}
+
+await test("Flash worker produces two independent takes from the retimed score") {
+    let library = try temporaryLibrary()
+    let paths = library.paths
+    try FileManager.default.createDirectory(at: paths.flashPython.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try writeTone(paths.root.appendingPathComponent("fixture.wav"), seconds: 1, rate: 48000, channels: 2)
+    let stub = """
+    #!/bin/sh
+    set -eu
+    test "$1" = -m && test "$2" = acemusic.generate || exit 1
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --out) out="$2" ;;
+            --score) grep -q 'Q:1/4=60' "$2" || exit 2 ;;
+            --duration) test "$2" = 4.0 || exit 3 ;;
+            --staged) staged=yes ;;
+        esac
+        shift
+    done
+    test "$staged" = yes
+    mkdir "$out/session"
+    cp "$MOONSHIFT_HOME/fixture.wav" "$out/session/music.wav"
+    """
+    try stub.write(to: paths.flashPython, atomically: true, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: paths.flashPython.path)
+    let project = song {
+        $0.engine = "ace-flash"; $0.tempo = 0.5; $0.takes = 2
+        $0.abc = "X:1\nM:4/4\nL:1/4\nQ:1/4=120\nK:C\nC D E F |"
+    }
+    let job = try library.createJob(JobRequest(kind: "generate", project: project))
+    let renderer = MusicRender(runner: JobRunner(library: library), id: job.id, request: job.request, limit: 18, log: nil)
+    let tracks = try renderer.run().tracks ?? []
+    check(tracks.map(\.seed) == [project.seed, project.seed + 1])
+    check(tracks.allSatisfy { $0.abc.contains("Q:1/4=60") && $0.duration == 1 })
+    let folder = library.folder(of: job.id).appendingPathComponent("take-1")
+    check(Set(try FileManager.default.contentsOfDirectory(atPath: folder.path)) == ["audio.flac", "score.abc", "metadata.json"])
+}
+
+await test("short audition memory policy is opt-in and checks live system pressure") {
+    var estimator = Estimator(installed: { _ in true }, coversInstalled: { true })
+    var project = song { $0.engine = "ace-flash"; $0.max_tokens = 505 }
+    var current = memory
+    current.available_gib = 8; current.pressure = 1
+    check(!estimator.estimate(project, memory: current).allowed)
+    estimator.allowShortAuditions = { true }
+    let preview = estimator.estimate(project, memory: current)
+    check(preview.allowed && preview.pressureAware == true)
+    current.pressure = 2
+    check(!estimator.estimate(project, memory: current).allowed)
+    current.pressure = 1; current.available_gib = 4
+    check(!estimator.estimate(project, memory: current).allowed)
+    current.available_gib = 8; project.max_tokens = 751
+    check(!estimator.estimate(project, memory: current).allowed)
+}
+
+await test("model notation preserves note lengths and chords in sixteenth units") {
+    let abc = "X:1\nM:4/4\nL:1/8\nQ:1/4=100\nK:C\n% chorus\nV: Vocal\n\"C\"G2G2A2G2|\"G\"E2D2D4|"
+    let model = Score.performanceNotation(abc)
+    check(model.contains("L:1/16") && model.contains("\"C\"G4G4A4G4") && model.contains("\"G\"E4D4D8"), model)
+    check(TakeRating.melodyMatch(abc, model) == 100)
+    check(Score.performanceNotation(model) == model)
+    check(Score.performanceNotation("unparsed") == "unparsed")
+    check(song().flashDuration(score: model) == song().flashDuration(score: abc))
+    let gain = AudioMaster.playbackGains([-11.5, -16])
+    check(abs(gain[0] - 0.59566) < 0.001 && gain[1] == 1)
+}
 
 await test("estimates follow length, guidance and precision") {
     let estimator = Estimator(installed: { _ in true }, coversInstalled: { true })
@@ -284,7 +879,8 @@ await test("a stopped render with a saved song can resume") {
 
 await test("a take can be extended or rendered again from its saved song") {
     let library = try temporaryLibrary()
-    var project = song(); project.takes = 2; project.max_tokens = 1500
+    var project = song(); project.takes = 2; project.max_tokens = 1500; project.ode_steps = 8
+    check(project.isDraftRender)
     let job = try library.createJob(JobRequest(kind: "generate", project: project))
     let second = library.folder(of: job.id).appendingPathComponent("take-2")
     try FileManager.default.createDirectory(at: second, withIntermediateDirectories: true)
@@ -298,7 +894,7 @@ await test("a take can be extended or rendered again from its saved song") {
     var short = longer; short.max_tokens = 32
     checkThrows({ try library.createJob(JobRequest(kind: "generate", project: short, resumeFrom: job.id, take: 2, continuing: true)) }, containing: "longer than the take")
     // Rendering the second take again draws on its own seed, one past the job's.
-    var again = project; again.takes = 1; again.engine = "metal-q8"; again.seed = project.seed + 1
+    var again = project; again.ode_steps = 32; again.takes = 1; again.engine = "metal-q8"; again.seed = project.seed + 1
     check(try library.createJob(JobRequest(kind: "generate", project: again, resumeFrom: job.id, take: 2)).status == "queued")
     var reseeded = again; reseeded.seed = project.seed
     checkThrows({ try library.createJob(JobRequest(kind: "generate", project: reseeded, resumeFrom: job.id, take: 2)) }, containing: "Resume preserves")
@@ -671,8 +1267,10 @@ await test("a lyric video is drawn with the take's audio") {
     let audio = folder.appendingPathComponent("take.wav"), movie = folder.appendingPathComponent("video.mp4")
     try writeTone(audio, seconds: 2, rate: 48000, channels: 2)
     let cues = [LyricTiming.Cue(text: "Hello moon", section: "verse", start: 0.2, end: 1), LyricTiming.Cue(text: "こんにちは月", section: "verse", start: 1, end: 2)]
+    let master = folder.appendingPathComponent("master.flac")
+    _ = try MusicRender.finish(audio, lossless: master)
     for format in LyricVideo.Format.allCases {
-        try await LyricVideo(audio: audio, duration: 2, cues: cues, title: "Test", subtitle: "Song · Style", artwork: nil, format: format)
+        try await LyricVideo(audio: format == .square ? master : audio, duration: 2, cues: cues, title: "Test", subtitle: "Song · Style", artwork: nil, format: format)
             .write(to: movie, isCancelled: { false }) { _ in }
         let asset = AVURLAsset(url: movie)
         let length = try await asset.load(.duration).seconds
@@ -681,6 +1279,79 @@ await test("a lyric video is drawn with the take's audio") {
         let sound = try await asset.loadTracks(withMediaType: .audio).count
         check(abs(length - 2) < 0.1 && size == format.size && sound == 1, "\(format) \(length) \(String(describing: size))")
     }
+}
+
+await test("chorus auditions isolate matching lyrics without losing the complete performance") {
+    var project = song()
+    project.abc = "X:1\nM:4/4\nL:1/4\nQ:1/4=60\nK:C\n% verse\nV: Vocal\nCDEF|GABc|\n% chorus\nV: Vocal\n\"Am\"c4|cdef|"
+    project.lyrics = "[Verse]\nDay dawns bright\n\n[Chorus]\nWe sing along"
+    project.tempo = 0.5
+    let preview = try project.chorusPreview()
+    check(preview.lyrics == "[Chorus]\nWe sing along", preview.lyrics)
+    check(preview.abc.contains("Am") && !preview.abc.contains("% verse"))
+    check(preview.max_tokens == 425 && preview.isDraftRender && project.ode_steps == 32)
+    var request = JobRequest(kind: "generate", project: preview)
+    request.comparison = "pair"; request.fullSong = project
+    let saved = try JSONDecoder().decode(JobRequest.self, from: JSONEncoder().encode(request))
+    check(saved == request && saved.fullSong?.abc.contains("% verse") == true)
+    project.engine = "ace-flash"
+    check(try !project.chorusPreview().isDraftRender)
+    project.abc = project.abc.replacingOccurrences(of: "% chorus", with: "% outro")
+    checkThrows { _ = try project.chorusPreview() }
+}
+
+await test("ratings measure pitch, lyric order, repeats and unavailable evidence") {
+    let abc = "X:1\nM:4/4\nL:1/4\nQ:1/4=60\nK:C\nV: Vocal\nCDEF|GABc|"
+    check(TakeRating.melodyMatch(abc, abc) == 100)
+    check(TakeRating.melodyMatch(abc, abc.replacingOccurrences(of: "CDEF|", with: "Z|CDEF|")) == 100)
+    check(TakeRating.melodyMatch(abc, abc.replacingOccurrences(of: "CDEF|GABc|", with: "Z2|")) == 0)
+    check(TakeRating.melodyMatch("", abc) == nil)
+    check(TakeRating.lyricMatch("[Chorus]\nGo go home!", ["go","home"]) == 66)
+    check(TakeRating.lyricMatch("one two", ["two","one"]) == 50)
+    check(TakeRating.lyricMatch("Hi", []) == nil)
+    check(TakeRating(melody: 90, lyrics: nil, presence: nil).score == 90)
+    check(TakeRating(melody: 100, lyrics: 50, presence: 0).score == 70)
+}
+
+await test("repeat imports share only compatible transcription results and have independent previews") {
+    let library = try temporaryLibrary()
+    let a = try imported(library, "original.wav"), b = try imported(library, "renamed.wav")
+    let one = try library.save(song { $0.cover_source = a })
+    let two = try library.save(song { $0.cover_source = b })
+    let job = try library.createJob(JobRequest(kind: "transcribe", project: one, source: a))
+    let preview = library.folder(of: job.id).appendingPathComponent("melody-preview.wav")
+    try writeTone(preview, seconds: 1)
+    let key = try library.transcriptionKey(a)
+    check(try key == library.transcriptionKey(b))
+    let track = AudioTrack(name: "Preview", audio: library.relative(preview), duration: 1, waveform: [], seed: 0, abc: "", truncated: false)
+    library.update(job.id, status: "complete") {
+        $0.result = JobResult(tracks: [track], abc: "melody", full_abc: "full", source: a, transcriptionKey: key)
+    }
+    let next = try library.createJob(JobRequest(kind: "transcribe", project: two, source: b))
+    let result = library.cachedTranscription(key: key, source: b, id: next.id)
+    check(result?.abc == "melody" && result?.source == b && result?.reusedScore == true)
+    try library.deleteProject(one.id)
+    check(try library.resolve(result?.tracks?.first?.audio ?? "").lastPathComponent == "melody-preview.wav")
+    try Data("changed".utf8).write(to: library.resolve(b))
+    check(try key != library.transcriptionKey(b))
+}
+
+await test("lossless masters export WAV and retain mismatched originals") {
+    let root = try temporaryLibrary().data
+    let wav = root.appendingPathComponent("original.wav"), flac = root.appendingPathComponent("master.flac")
+    let out = root.appendingPathComponent("export.wav")
+    try writeTone(wav, seconds: 2, rate: 48000, channels: 2)
+    _ = try MusicRender.finish(wav, lossless: flac)
+    check(try AudioMaster.identical(wav, flac))
+    check(try TakeRating.vocalPresence(vocals: wav, backing: flac) == 100)
+    try AudioMaster.export(flac, to: out)
+    check(try AudioMaster.identical(wav, out))
+    check(AudioMaster.compact(wav, flac: flac) == flac && !FileManager.default.fileExists(atPath: wav.path))
+    try writeTone(wav, seconds: 1, rate: 48000)
+    check(AudioMaster.compact(wav, flac: flac) == wav && FileManager.default.fileExists(atPath: wav.path))
+    let player = try AVAudioPlayer(contentsOf: flac)
+    player.currentTime = 1
+    check(abs(player.currentTime - 1) < 0.1)
 }
 
 // MARK: Rendering

@@ -5,7 +5,7 @@ set -euo pipefail
 scripts="${0:A:h}"
 source "$scripts/setup-common.sh"
 runtime_commit=73c5554950896ce36864b6da2fb3e129c429a8a7
-model_revision=cca74d8980c00f30ab8d52248a367c01ad633ec2
+model_revision=d9585ee6abbf6cf322c75d52c3fc849a741ba67a
 precision=${1:-both}
 case "$precision" in
   q4) weights=('yue2-3b-q4_0.gguf');;

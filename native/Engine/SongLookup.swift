@@ -101,9 +101,10 @@ enum SongLookup {
             let plain = record.plainLyrics ?? ""
             let text = plain.isEmpty ? record.syncedLyrics ?? "" : plain
             guard !text.isEmpty, let lyrics = try? LyricFile.parse(text, extension: plain.isEmpty ? "lrc" : "txt") else { continue }
+            let synced = LyricTimes.lrc(LyricTimes.lines(in: record.syncedLyrics ?? "", extension: "lrc"))
             found.append(LyricCandidate(id: record.id, title: record.trackName ?? "", artist: record.artistName ?? "",
                                         album: record.albumName ?? "", duration: record.duration ?? 0, lyrics: lyrics,
-                                        source: "https://lrclib.net/api/get/\(record.id)"))
+                                        source: "https://lrclib.net/api/get/\(record.id)", timed: synced))
             if found.count == 6 { break }
         }
         return found

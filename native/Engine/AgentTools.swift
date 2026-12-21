@@ -49,7 +49,7 @@ struct AgentTools {
         "keep": ["type": "string", "enum": ["melody", "melody_and_harmony"], "description": "What to follow from the reference: the melody alone, or its chords too."],
         "tempo": ["type": "number", "minimum": 0.5, "maximum": 1.5, "description": "Speed relative to the reference. 1 keeps its tempo; 0.8 is 20% slower."],
         "length_seconds": ["type": "number", "minimum": 20, "maximum": 640, "description": "Upper limit on the rendered length. A shorter song ends sooner."],
-        "quality": ["type": "string", "enum": ["standard", "high"], "description": "standard is the 4-bit music model; high is 8-bit and needs more memory."],
+        "quality": ["type": "string", "enum": ["standard", "high", "flash"], "description": "Standard and high use YuE2 at 4 and 8 bits. Flash uses ACE Music V1 Flash with MLX."],
         "score": ["type": "string", "description": "The full ABC score to render from, replacing the transcription. Pass an empty string to go back to the transcribed score."],
     ]
 
@@ -174,7 +174,7 @@ struct AgentTools {
             summary["settings"] = ["style": made.style, "vocal_prompt": made.vocal_prompt,
                                    "keep": made.keepsHarmony ? "melody_and_harmony" : "melody", "tempo": made.tempo]
             summary["audio"] = job.tracks.map { track -> [String: Any] in
-                ["wav": library.data.appendingPathComponent(track.audio).path,
+                ["wav": track.audio.hasSuffix(".wav") ? library.data.appendingPathComponent(track.audio).path : NSNull(),
                  "flac": track.flac.map { library.data.appendingPathComponent($0).path } ?? NSNull(),
                  "seconds": (track.duration * 10).rounded() / 10, "reached_length_limit": track.truncated]
             }
@@ -194,13 +194,13 @@ struct AgentTools {
         summary.merge([
             "lyrics": cover.lyrics, "vocal_prompt": cover.vocal_prompt, "language": cover.language,
             "keep": cover.keepsHarmony ? "melody_and_harmony" : "melody", "tempo": cover.tempo,
-            "length_seconds": Double(cover.max_tokens) / 25, "quality": cover.engine == "metal-q8" ? "high" : "standard",
+            "length_seconds": Double(cover.max_tokens) / 25, "quality": cover.quality == .flash ? "flash" : cover.engine == "metal-q8" ? "high" : "standard",
             "recording": cover.hasSong ? library.data.appendingPathComponent(cover.cover_source).path : NSNull(),
             "score": score, "score_source": origin, "jobs": owned.map(describe),
         ]) { $1 }
         if origin == "none" { summary["note"] = "This cover has no score yet. Call transcribe, wait for it to complete, then create_take." }
         // Where the words and the score's melody disagree, which is where takes skip lines.
-        if let fit = LyricFit(lyrics: cover.lyrics, score: score, tempo: cover.tempo) { summary["lyric_fit"] = fit.messages }
+        if let fit = LyricFit(lyrics: cover.lyrics, score: score, tempo: cover.tempo, timed: cover.lyrics_timed) { summary["lyric_fit"] = fit.messages }
         return summary
     }
 
@@ -221,7 +221,10 @@ struct AgentTools {
         if changes["length_seconds"] != nil {
             cover.max_tokens = max(500, min(16000, Int((try argument(changes, "length_seconds", as: Double.self) * 25).rounded())))
         }
-        if changes["quality"] != nil { cover.engine = try argument(changes, "quality") == "high" ? "metal-q8" : "metal-q4" }
+        if changes["quality"] != nil {
+            let quality = try argument(changes, "quality")
+            cover.engine = quality == "flash" ? Quality.flash.rawValue : quality == "high" ? "metal-q8" : "metal-q4"
+        }
         if changes["score"] != nil {
             let score: String = try argument(changes, "score")
             cover.score_edited = !score.trimmed.isEmpty
@@ -236,7 +239,7 @@ struct AgentTools {
         case "status":
             let paths = library.paths
             return ["transcription_installed": paths.coversInstalled, "standard_quality_installed": paths.installed("metal-q4"),
-                    "high_quality_installed": paths.installed("metal-q8"), "memory_available_gb": library.memory().available_gib,
+                    "flash_installed": paths.installed(Quality.flash.rawValue), "high_quality_installed": paths.installed("metal-q8"), "memory_available_gb": library.memory().available_gib,
                     "library": paths.root.path, "working_on": library.jobs.filter(\.active).map(describe)]
         case "list_covers":
             return library.projects.filter { $0.app_mode == "covers" }.map { describe($0) }
@@ -293,7 +296,7 @@ struct AgentTools {
             }
             cover.abc = score
             cover.cover_job = job
-            if let labelled = LyricFit.labelled(cover.lyrics, score: score) { cover.lyrics = labelled }
+            cover.labelLyrics(score: score)
             // A new seed, so the same settings give a new performance.
             cover.seed = Int.random(in: 1..<2_000_000_000)
             let saved = try library.save(cover)

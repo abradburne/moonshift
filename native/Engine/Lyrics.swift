@@ -128,6 +128,51 @@ enum TimedText {
     }
 
     static func lyrics(_ text: String) throws -> String {
+        let content = try body(text)
+        // A stanza is whichever element holds the lines directly, however deeply divs nest.
+        var result: [String] = []
+        for stanza in content.descendants where stanza.elements.contains(where: { $0.name == "p" }) {
+            var lines = stanza.elements.filter { $0.name == "p" }.flatMap(lines).filter { !$0.isEmpty }
+            guard !lines.isEmpty else { continue }
+            let part = stanza.attribute("songpart").trimmed
+            if !part.isEmpty { lines.insert("[" + part.replacingPattern("(?<=[a-z])(?=[A-Z])", with: "-") + "]", at: 0) }
+            if !result.isEmpty { result.append("") }
+            result += lines
+        }
+        return result.joined(separator: "\n")
+    }
+
+    /// Each sung line with when it begins: a `<p>`'s lines share out its time between them.
+    static func timedLines(_ text: String) throws -> [LyricTimes.Line] {
+        var result: [LyricTimes.Line] = []
+        for paragraph in try body(text).descendants where paragraph.name == "p" {
+            guard let begin = seconds(paragraph.attribute("begin")) else { continue }
+            let sung = lines(paragraph).filter { !$0.isEmpty }
+            let end = seconds(paragraph.attribute("end")).map { max($0, begin) } ?? begin
+            let step = (end - begin) / Double(max(1, sung.count))
+            result += sung.enumerated().map { LyricTimes.Line(start: begin + Double($0.offset) * step, text: $0.element) }
+        }
+        return result
+    }
+
+    /// A TTML clock time: `12.3s`, `450ms`, `1.5m`, `1:02.345` or `00:01:02.345`.
+    static func seconds(_ value: String) -> Double? {
+        let text = value.trimmed
+        if let match = text.firstMatch(of: #/^(\d+(?:\.\d+)?)(h|m|s|ms)$/#), let number = Double(match.1) {
+            return number * ["h": 3600, "m": 60, "s": 1, "ms": 0.001][String(match.2)]!
+        }
+        let parts = text.split(separator: ":").map { Double($0) }
+        guard (1...3).contains(parts.count), parts.allSatisfy({ $0 != nil }) else { return nil }
+        return parts.reduce(0) { $0 * 60 + $1! }
+    }
+
+    /// A paragraph's sung lines, split at `<br/>`, with runs of space closed up.
+    private static func lines(_ paragraph: Node) -> [String] {
+        words(paragraph).components(separatedBy: "\n")
+            .map { $0.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ") }
+    }
+
+    private static func body(_ text: String) throws -> Node {
         let unreadable = ServiceError("That TTML file could not be read.")
         // TTML never declares entities, and refusing them keeps expansion attacks out.
         if text.matchesPattern("<!(?:DOCTYPE|ENTITY)", caseInsensitive: true) { throw unreadable }
@@ -142,20 +187,7 @@ enum TimedText {
         guard let content = root.descendants.first(where: { $0.name == "body" }) else {
             throw ServiceError("No lyric text was found in that file. Paste the words instead.")
         }
-        // A stanza is whichever element holds the lines directly, however deeply divs nest.
-        var result: [String] = []
-        for stanza in content.descendants where stanza.elements.contains(where: { $0.name == "p" }) {
-            var lines = stanza.elements.filter { $0.name == "p" }
-                .flatMap { words($0).components(separatedBy: "\n") }
-                .map { $0.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ") }
-                .filter { !$0.isEmpty }
-            guard !lines.isEmpty else { continue }
-            let part = stanza.attribute("songpart").trimmed
-            if !part.isEmpty { lines.insert("[" + part.replacingPattern("(?<=[a-z])(?=[A-Z])", with: "-") + "]", at: 0) }
-            if !result.isEmpty { result.append("") }
-            result += lines
-        }
-        return result.joined(separator: "\n")
+        return content
     }
 
     private static func words(_ element: Node) -> String {

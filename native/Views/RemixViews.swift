@@ -11,23 +11,25 @@ struct RemixMenu: View {
         let score = studio.remixScore(of: studio.project)
         let minor = Score.isMinor(score)
         Menu {
-            if score.isEmpty {
-                Text("Remixing changes the song's score. Listen to the song first.")
-            }
-            Button(minor == true ? "Make It Major" : "Make It Minor", systemImage: "theatermasks") { Task { await studio.remix(.mood) } }
-                .disabled(score.isEmpty || minor == nil)
-            Button("Make It a Waltz", systemImage: "metronome") { Task { await studio.remix(.waltz) } }
-                .disabled(score.isEmpty || Score.isInThree(score))
-            Menu("Extended Remix", systemImage: "dial.high") {
-                ForEach(Studio.RemixFlavour.all) { flavour in
-                    Button(flavour.name) { Task { await studio.extendedRemix(flavour) } }
+            if !studio.project.isOriginal {
+                if score.isEmpty {
+                    Text("Remixing changes the song's score. Listen to the song first.")
                 }
+                Button(minor == true ? "Make It Major" : "Make It Minor", systemImage: "theatermasks") { Task { await studio.remix(.mood) } }
+                    .disabled(score.isEmpty || minor == nil)
+                Button("Make It a Waltz", systemImage: "metronome") { Task { await studio.remix(.waltz) } }
+                    .disabled(score.isEmpty || Score.isInThree(score))
+                Menu("Extended Remix", systemImage: "dial.high") {
+                    ForEach(Studio.RemixFlavour.all) { flavour in
+                        Button(flavour.name) { Task { await studio.extendedRemix(flavour) } }
+                    }
+                }
+                .disabled(score.isEmpty)
+                Divider()
+                Button("Frankensong…", systemImage: "bolt.heart") { stitching = true }
+                    .disabled(studio.heardCovers.isEmpty || studio.chordCovers.isEmpty || studio.projects.count < 2)
+                Divider()
             }
-            .disabled(score.isEmpty)
-            Divider()
-            Button("Frankensong…", systemImage: "bolt.heart") { stitching = true }
-                .disabled(studio.heardCovers.isEmpty || studio.chordCovers.isEmpty || studio.projects.count < 2)
-            Divider()
             Button("Write a Parody…", systemImage: "face.smiling") { rewriting = .parody }
                 .disabled(!studio.project.hasWords || !LyricWriter.isAvailable)
             Button("Translate for Singing…", systemImage: "character.bubble") { rewriting = .translation }
@@ -161,6 +163,7 @@ struct NightShiftSheet: View {
     var studio: Studio
     @Environment(\.dismiss) private var dismiss
     @State private var chosen: Set<String> = []
+    @State var chorus = false
     @AppStorage("NightShiftCount") private var count = 8
 
     private var chosenPresets: [CoverPreset] { studio.presets.presets.filter { chosen.contains($0.id) } }
@@ -169,7 +172,11 @@ struct NightShiftSheet: View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Night Shift").font(.title2.weight(.bold))
-                Text("Queue a take of this cover in every style you choose. Moonshift makes them one after another and keeps the Mac awake until they are done. When you are back, play them all from the Takes list.")
+                Picker("Audition", selection: $chorus) {
+                    Text("Whole song").tag(false)
+                    Text("Chorus only").tag(true)
+                }.pickerStyle(.segmented).labelsHidden()
+                Text(chorus ? "Hear the first sung chorus in each style. Choose Make Full Song on a favorite to perform the complete arrangement." : "Queue one take per style, then play them together from the Takes list.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 12) {
@@ -195,10 +202,10 @@ struct NightShiftSheet: View {
                 Button(chosen.isEmpty ? "Start" : "Start \(chosen.count) Takes") {
                     let styles = chosenPresets
                     dismiss()
-                    Task { await studio.nightShift(styles) }
+                    Task { await studio.nightShift(styles, chorus: chorus) }
                 }
                 .buttonStyle(.primary).keyboardShortcut(.defaultAction)
-                .disabled(chosen.isEmpty || !studio.canCreate)
+                .disabled(chosen.isEmpty || !(chorus ? studio.canAudition : studio.canCreate))
             }
         }
         .padding(24)
@@ -223,8 +230,10 @@ struct NightShiftSheet: View {
     }
 
     private var note: String {
-        guard studio.canCreate else { return "This cover needs its song, its words and a style before it can be made, and nothing else may be under way for it." }
-        guard let last = studio.lastTakeSeconds, !chosen.isEmpty else { return "Each take uses the cover's length, quality and singer settings for its style." }
+        guard (chorus ? studio.canAudition : studio.canCreate) else { return "Finish the song setup and wait for any current render to complete." }
+        if chorus && studio.project.isOriginal { return "Each style composes a new setting for the first [Chorus], [Hook] or [Refrain]." }
+        if chorus { return "Uses the score’s chorus, hook or refrain and its lyrics. YuE2 previews use Draft. The full performance may vary." }
+        guard let last = studio.lastTakeSeconds, !chosen.isEmpty else { return "Each take uses the selected length and quality with its preset singer." }
         let minutes = Int((last * Double(chosen.count) / 60).rounded())
         let time = minutes >= 90 ? String(format: "%.1f hours", Double(minutes) / 60) : "\(max(1, minutes)) min"
         return "At the pace of your last take, \(chosen.count) takes need about \(time)."
@@ -267,7 +276,7 @@ struct RewriteSheet: View {
                 Button("Cancel") { writing?.cancel(); dismiss() }.buttonStyle(.quiet).keyboardShortcut(.cancelAction)
                 if let result {
                     Button("Write Again") { self.result = nil; write() }.buttonStyle(.quiet)
-                    Button("Make the Cover") {
+                    Button(studio.project.isOriginal ? "Make Original" : "Make the Cover") {
                         let lyrics = result.lyrics, goal = goal
                         dismiss()
                         Task { await studio.rewritten(lyrics, goal: goal) }
@@ -334,7 +343,7 @@ struct RewriteSheet: View {
                                result.kept > 0 ? "\(result.kept) sections could not be rewritten and keep their words." : nil]
                     .compactMap { $0 }.joined(separator: " "), symbol: "info.circle", tint: .secondary)
             }
-            Text("You can still edit the words in the new cover's Song step.").font(.caption).foregroundStyle(.secondary)
+            Text("You can still edit the words in the new project’s Song step.").font(.caption).foregroundStyle(.secondary)
         }
     }
 

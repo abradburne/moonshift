@@ -42,7 +42,7 @@ struct CoverPreset: Codable, Identifiable, Equatable {
 
     static let builtins = families.flatMap(\.presets)
 
-    /// The built-in presets by kind of music. The first family is always on show; the rest wait behind "more styles".
+    /// The built-in presets by kind of music. The first family opens by default.
     static let families: [PresetFamily] = [
         PresetFamily(id: "essentials", title: "Essentials", presets: [
             builtin("jazz", "Late-night jazz", voice: "velvet", "Intimate jazz club, brushed drums, upright bass, warm piano, subtle swing, spacious live-room production"),

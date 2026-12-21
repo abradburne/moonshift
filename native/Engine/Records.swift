@@ -39,11 +39,20 @@ struct Project: Codable, Identifiable, Equatable {
     var song_title = ""
     var song_artist = ""
     var lyrics_source = ""
+    /// When each line is sung in the recording, as LRC text, from a timed lyric file or
+    /// LRCLIB. Lines find their times by their words, so the lyrics stay free to edit.
+    var lyrics_timed = ""
+    /// The `[Section]` labels Moonshift last wrote into the lyrics, one a line. While the
+    /// lyrics still carry exactly these, Moonshift may write them again; labels typed by hand are kept.
+    var lyrics_labels = ""
     var cover_preset = ""
     /// The cover's image, as `artwork/<id>.png` in the data folder.
     var artwork = ""
     var updated_at = ""
 
+    static let untitledOriginal = "Untitled original"
+    var isOriginal: Bool { app_mode == "original" }
+    var defaultTitle: String { isOriginal ? Self.untitledOriginal : Self.untitled }
     static let untitled = "Untitled cover"
 
     init() {}
@@ -66,16 +75,27 @@ struct Project: Codable, Identifiable, Equatable {
         cover_source = value(.cover_source, ""); cover_name = value(.cover_name, ""); cover_job = value(.cover_job, "")
         app_mode = value(.app_mode, "studio"); song_title = value(.song_title, ""); song_artist = value(.song_artist, "")
         lyrics_source = value(.lyrics_source, ""); cover_preset = value(.cover_preset, ""); updated_at = value(.updated_at, "")
-        artwork = value(.artwork, "")
+        artwork = value(.artwork, ""); lyrics_timed = value(.lyrics_timed, ""); lyrics_labels = value(.lyrics_labels, "")
     }
 
     var hasSong: Bool { !cover_source.isEmpty }
-    var hasWords: Bool { !lyrics.trimmed.isEmpty }
+    var hasWords: Bool { isOriginal ? !LyricFit.unlabelled(lyrics).isEmpty : !lyrics.trimmed.isEmpty }
     var hasStyle: Bool { !style.trimmed.isEmpty }
     var hasEditedScore: Bool { score_edited && !abc.trimmed.isEmpty }
+    /// The lyrics' labels are the ones Moonshift wrote, so it may write them again.
+    var hasOwnLabels: Bool { !lyrics_labels.isEmpty && LyricFit.labels(of: lyrics) == lyrics_labels }
+
+    /// Labels the lyrics with the score's sections, replacing labels Moonshift wrote
+    /// before, and remembers them as its own. Lyrics labelled by hand are left alone.
+    mutating func labelLyrics(score: String) {
+        guard let labelled = LyricFit.labelled(lyrics, score: score, timed: lyrics_timed, replacing: hasOwnLabels) else { return }
+        lyrics = labelled
+        lyrics_labels = LyricFit.labels(of: labelled)
+    }
     /// Worth keeping on disk. An untouched new cover is not.
-    var hasContent: Bool { hasSong || hasWords || title != Project.untitled }
+    var hasContent: Bool { hasSong || !lyrics.trimmed.isEmpty || (!title.trimmed.isEmpty && title != defaultTitle) || !artwork.isEmpty }
     var quality: Quality { Quality(rawValue: engine ?? "") ?? .standard }
+    var isDraftRender: Bool { quality != .flash && ode_steps == 8 }
     var keepsHarmony: Bool { cot == "full" }
     /// "Original tempo", "15% slower", "10% faster".
     var tempoLabel: String {
@@ -101,7 +121,7 @@ struct Project: Codable, Identifiable, Equatable {
         keep(\.language); keep(\.cot); keep(\.seed); keep(\.cfg_scale); keep(\.temperature); keep(\.max_tokens); keep(\.ode_steps)
         keep(\.takes); keep(\.tempo); keep(\.engine); keep(\.nar_chunk_frames); keep(\.cover_source); keep(\.cover_name)
         keep(\.cover_job); keep(\.app_mode); keep(\.song_title); keep(\.song_artist); keep(\.lyrics_source); keep(\.cover_preset)
-        keep(\.artwork)
+        keep(\.artwork); keep(\.lyrics_timed); keep(\.lyrics_labels)
         return result
     }
 
@@ -116,29 +136,31 @@ struct Project: Codable, Identifiable, Equatable {
         try text("title", title, 160); try text("style", style, 6000); try text("lyrics", lyrics, 18000)
         try text("abc", abc, 30000); try text("vocal_prompt", vocal_prompt, 2000); try text("song_title", song_title, 300)
         try text("song_artist", song_artist, 300); try text("lyrics_source", lyrics_source, 1000); try text("cover_preset", cover_preset, 80)
+        try text("lyrics_timed", lyrics_timed, 40000); try text("lyrics_labels", lyrics_labels, 4000)
         guard ["full", "melody", "off"].contains(cot) else { throw ServiceError("cot must be full, melody or off.") }
         try range("seed", seed, 0...(1 << 53) - 1)
         guard cfg_scale.isFinite, temperature.isFinite, tempo.isFinite else { throw ServiceError("Settings must be finite numbers.") }
         try range("cfg_scale", cfg_scale, 0...5); try range("temperature", temperature, 0...2)
         try range("max_tokens", max_tokens, 32...16000); try range("ode_steps", ode_steps, 4...64)
         try range("takes", takes, 1...8); try range("tempo", tempo, 0.5...1.5)
-        if let engine, !["auto", "metal-q8", "metal-q4"].contains(engine) { throw ServiceError("engine must be auto, metal-q8 or metal-q4.") }
+        if let engine, engine != "auto", Quality(rawValue: engine) == nil { throw ServiceError("engine must be auto, metal-q8, metal-q4 or ace-flash.") }
         if let frames = nar_chunk_frames, ![0, 512, 1024, 2048, 4096].contains(frames) { throw ServiceError("nar_chunk_frames must be 0, 512, 1024, 2048 or 4096.") }
-        guard ["studio", "covers"].contains(app_mode) else { throw ServiceError("app_mode must be studio or covers.") }
+        guard ["studio", "covers", "original"].contains(app_mode) else { throw ServiceError("Unknown project mode.") }
+        if isOriginal && (hasSong || !abc.trimmed.isEmpty) { throw ServiceError("Choose Cover to follow a recording or a score.") }
         if !artwork.isEmpty, !artwork.matchesPattern(#"^artwork/[a-z0-9-]+\.png$"#) { throw ServiceError("artwork must be an image in the library.") }
     }
 }
 
 enum Quality: String, CaseIterable, Identifiable {
-    case standard = "metal-q4", high = "metal-q8"
+    case standard = "metal-q4", high = "metal-q8", flash = "ace-flash"
     var id: String { rawValue }
-    var name: String { self == .standard ? "Standard" : "High precision" }
-    var detail: String { self == .standard ? "4-bit · lighter on memory" : "8-bit · keeps more of the model" }
-    var bits: String { self == .standard ? "4-bit" : "8-bit" }
+    var name: String { self == .flash ? "ACE Flash" : self == .standard ? "Standard" : "High precision" }
+    var detail: String { self == .flash ? "Experimental · MLX · 32 GB RAM recommended" : self == .standard ? "4-bit · lighter on memory" : "8-bit · keeps more of the model" }
+    var bits: String { self == .flash ? "MLX 4-bit" : self == .standard ? "4-bit" : "8-bit" }
     /// Passed to the setup script.
-    var setupArgument: String { self == .standard ? "q4" : "q8" }
+    var setupArgument: String { self == .flash ? "flash" : self == .standard ? "q4" : "q8" }
     /// The music model's weights for this quality.
-    var weights: String { self == .standard ? "yue2-3b-q4_0.gguf" : "yue2-3b-q8_0.gguf" }
+    var weights: String { self == .flash ? "lm-mlx-4bit/model.safetensors" : self == .standard ? "yue2-3b-q4_0.gguf" : "yue2-3b-q8_0.gguf" }
     static var preferred: Quality {
         get { Quality(rawValue: UserDefaults.standard.string(forKey: "CoverPreferredEngine") ?? "") ?? .standard }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "CoverPreferredEngine") }
@@ -189,6 +211,8 @@ struct AudioTrack: Codable, Identifiable, Equatable {
     var seed: Int
     var abc: String
     var truncated: Bool
+    var rating: TakeRating?
+    var preferred: Bool?
 }
 
 struct JobResult: Codable, Equatable {
@@ -199,6 +223,8 @@ struct JobResult: Codable, Equatable {
     var source: String?
     var duration: Double?
     var warnings: [String]?
+    var transcriptionKey: String?
+    var reusedScore: Bool?
 }
 
 struct JobRequest: Codable, Equatable {
@@ -210,6 +236,13 @@ struct JobRequest: Codable, Equatable {
     var resume_take = 1
     /// The saved tokens are an opening to write on from, not the whole song.
     var continuing = false
+    var fullSong: Project?
+    var melodyOnly: Bool?
+    var flashScore: String?
+    var autoEnhance: AutoEnhance?
+    var edit: TakeEdit?
+    var patch: TakePatch?
+    var comparison: String?
 
     init(kind: String, project: Project, source: String = "", resumeFrom: String = "", take: Int = 1, continuing: Bool = false) {
         self.kind = kind; self.project = project; self.source = source; resume_from = resumeFrom
@@ -222,6 +255,13 @@ struct JobRequest: Codable, Equatable {
         source = (try? c.decodeIfPresent(String.self, forKey: .source)) ?? ""
         resume_from = (try? c.decodeIfPresent(String.self, forKey: .resume_from)) ?? ""
         resume_take = (try? c.decodeIfPresent(Int.self, forKey: .resume_take)) ?? 1
+        fullSong = try c.decodeIfPresent(Project.self, forKey: .fullSong)
+        melodyOnly = try c.decodeIfPresent(Bool.self, forKey: .melodyOnly)
+        flashScore = try c.decodeIfPresent(String.self, forKey: .flashScore)
+        autoEnhance = try c.decodeIfPresent(AutoEnhance.self, forKey: .autoEnhance)
+        edit = try c.decodeIfPresent(TakeEdit.self, forKey: .edit)
+        patch = try c.decodeIfPresent(TakePatch.self, forKey: .patch)
+        comparison = try c.decodeIfPresent(String.self, forKey: .comparison)
         continuing = (try? c.decodeIfPresent(Bool.self, forKey: .continuing)) ?? false
     }
 
@@ -231,6 +271,25 @@ struct JobRequest: Codable, Equatable {
             throw ServiceError("A job transcribes a recording, generates a cover, or separates a take.")
         }
         try project.validate()
+        if let edit {
+            guard kind == "generate", project.takes == 1, resume_from.isEmpty, !continuing, patch == nil,
+                  melodyOnly != true, flashScore == nil else { throw ServiceError("Edit one take at a time.") }
+            try edit.validate()
+            return
+        }
+        if melodyOnly == true || flashScore != nil || patch != nil {
+            guard kind == "generate", project.quality == .flash,
+                  melodyOnly != true || (project.isOriginal && flashScore == nil && patch == nil),
+                  flashScore.map({ !$0.trimmed.isEmpty && $0.utf8.count <= 128000 }) ?? true else {
+                throw ServiceError("Choose an ACE Flash melody.")
+            }
+            if let patch {
+                guard patch.start.isFinite, patch.end.isFinite, patch.start >= 0,
+                      patch.end - patch.start >= 0.5, patch.end <= 601, flashScore != nil else {
+                    throw ServiceError("Select at least half a second of the take.")
+                }
+            }
+        }
         if kind == "separate" {
             if source.isEmpty || resume_from.isEmpty { throw ServiceError("Choose the take to separate.") }
             return
@@ -240,6 +299,10 @@ struct JobRequest: Codable, Equatable {
         }
         if continuing, resume_from.isEmpty { throw ServiceError("Choose the take to extend.") }
         if kind == "generate" {
+            if project.quality == .flash {
+                guard resume_from.isEmpty else { throw ServiceError("ACE Flash cannot resume YuE2 tokens.") }
+                if let problem = project.flashTextProblem { throw ServiceError(problem) }
+            }
             if !project.hasStyle || !project.hasWords { throw ServiceError("Add a musical style and lyrics first.") }
             if !project.abc.trimmed.isEmpty, project.cot == "off" { throw ServiceError("A score needs Melody or Melody and harmony.") }
             if project.hasSong, project.cover_job.isEmpty || project.abc.trimmed.isEmpty || project.cot == "off" {
@@ -260,6 +323,7 @@ struct Job: Codable, Identifiable, Equatable {
     var finished_at: String?
     var request: JobRequest
     var result = JobResult()
+    var enhancementWarning: String?
     var error = ""
     var tokens = 0
     var take: Int?
@@ -328,7 +392,7 @@ struct Job: Codable, Identifiable, Equatable {
     static let activeStatuses: Set<String> = ["queued", "running"]
     var active: Bool { Job.activeStatuses.contains(status) }
     var isTranscription: Bool { request.kind == "transcribe" }
-    var isGeneration: Bool { request.kind == "generate" }
+    var isGeneration: Bool { request.kind == "generate" && request.edit?.action != .stems }
     /// Splits a take (`resume_from`, `resume_take`) into its instrumental and its vocals.
     var isSeparation: Bool { request.kind == "separate" }
     var tracks: [AudioTrack] { result.tracks ?? [] }
@@ -410,6 +474,17 @@ struct RenderEstimate: Codable, Equatable {
     var reason: String
     var selection_note: String?
     var queued_reclaim_gib: Double?
+    var pressureAware: Bool?
+    var waitingForMemory: Bool?
+    /// Captured at submission, even if memory is plentiful until launch.
+    var advisoryMemory: Bool?
+    var memoryWarning: String?
+    var processBudget: Double {
+        // An advisory launch must not subtract the reserve again. Use the
+        // hardware ceiling while the live guard tracks the actual footprint.
+        if memoryWarning != nil { return memory.limit_gib }
+        return min(memory.limit_gib, pressureAware == true ? peak_high_gib : memory.available_gib - memory.reserve_gib)
+    }
 }
 
 struct SongDetails: Codable, Equatable {
@@ -428,6 +503,8 @@ struct LyricCandidate: Codable, Identifiable, Equatable {
     var duration: Double
     var lyrics: String
     var source: String
+    /// The lyrics' times in the recording as LRC text, when the service has them synced.
+    var timed = ""
 }
 
 extension String {

@@ -25,7 +25,7 @@ extension Studio {
     /// A cover as it is now: the open one with its unsaved edits.
     func live(_ cover: Project) -> Project { cover.id == project.id ? project : cover }
 
-    func name(of cover: Project) -> String { cover.title.trimmed.isEmpty ? Project.untitled : cover.title }
+    func name(of cover: Project) -> String { cover.title.trimmed.isEmpty ? cover.defaultTitle : cover.title }
 
     /// The score a remix starts from: the one a take of this cover would follow.
     func remixScore(of cover: Project) -> String {
@@ -97,6 +97,8 @@ extension Studio {
         await makeCover(from: project, title: "\(name(of: project)) · \(label)") { cover in
             cover.lyrics = lyrics
             cover.lyrics_source = ""
+            // New words have no times in the recording.
+            cover.lyrics_timed = ""
             if case .translation(let language) = goal { cover.language = language }
         }
     }
@@ -122,22 +124,16 @@ extension Studio {
                 cover.cot = "full"
                 if words.id != tune.id {
                     // Its labels name the other song's sections; this score's are given when a take starts.
-                    cover.lyrics = Self.unlabelled(words.lyrics)
+                    cover.lyrics = LyricFit.unlabelled(words.lyrics)
                     cover.language = words.language
                     cover.lyrics_source = words.lyrics_source
+                    // Their times are another recording's.
+                    cover.lyrics_timed = ""; cover.lyrics_labels = ""
                 }
             }
         } catch {
             report(error, title: "This Frankensong could not be stitched together")
         }
-    }
-
-    static func unlabelled(_ lyrics: String) -> String {
-        lyrics.components(separatedBy: .newlines)
-            .filter { !$0.trimmed.matchesPattern(#"^\[[^\]]+\]$"#) }
-            .joined(separator: "\n")
-            .replacingPattern(#"\n{3,}"#, with: "\n\n")
-            .trimmed
     }
 
     // MARK: Telephone
@@ -166,6 +162,7 @@ extension Studio {
         do {
             let (source, details) = try await service.importAudio(service.file(audio))
             guard var cover = id == project.id ? project : projects.first(where: { $0.id == id }) else { throw CancellationError() }
+            if cover.isOriginal { cover.app_mode = "covers"; cover.cot = "melody" }
             cover.cover_source = source
             cover.cover_name = "Round \(relay.round)"
             cover.abc = ""; cover.cover_job = ""; cover.score_edited = false

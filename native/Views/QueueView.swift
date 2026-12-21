@@ -6,18 +6,23 @@ struct QueueView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 24) {
-            StepHeading(title: "Queue")
-            if studio.queue.isEmpty {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Nothing is being made").font(.headline)
-                    Text("Covers you create wait here for their turn. Moonshift makes one at a time.").foregroundStyle(.secondary)
-                    Button("Back to the Cover") { studio.showingQueue = false }.buttonStyle(.quiet).padding(.top, 4)
+            let jobs = studio.queue
+            HStack {
+                StepHeading(title: "Queue")
+                Spacer()
+                Button { studio.navigate(to: studio.step) } label: {
+                    Label("Back to Project", systemImage: "chevron.left")
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .card()
+                .buttonStyle(.quiet)
+                .help("Return to \(studio.name(of: studio.project))")
+            }
+            if jobs.isEmpty {
+                ContentUnavailableView("Queue is empty", systemImage: "list.bullet",
+                                       description: Text("When you create several takes, Moonshift works on one job at a time."))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 VStack(spacing: 10) {
-                    ForEach(Array(studio.queue.enumerated()), id: \.element.id) { index, job in
+                    ForEach(Array(jobs.enumerated()), id: \.element.id) { index, job in
                         QueueItem(studio: studio, job: job, position: index)
                     }
                 }
@@ -43,7 +48,7 @@ private struct QueueItem: View {
                 }
                 Spacer(minLength: 12)
                 if running, let started = job.started { ElapsedText(since: started).font(.callout).foregroundStyle(.secondary) }
-                Button("Show Cover") { Task { await studio.show(job) } }
+                Button("Show Project") { Task { await studio.show(job) } }
                     .buttonStyle(.quiet).controlSize(.small)
                     .disabled(!studio.projects.contains { $0.id == job.request.project.id })
                 Button("Cancel") { Task { await studio.cancel(job) } }
@@ -74,10 +79,13 @@ private struct QueueItem: View {
     private var summary: String {
         let cover = job.request.project
         let work: String
+        if let edit = job.request.edit { return edit.title + " · " + (job.estimate?.engine_label ?? "Edit") }
         if job.isSeparation {
             work = "Separating the instrumental from the vocals"
         } else if job.isTranscription {
             work = studio.leadsToCover(job) ? "Listening to the song, then creating the cover" : "Listening to the song"
+        } else if job.request.fullSong != nil {
+            work = "Auditioning the chorus"
         } else if job.request.continuing {
             work = "Extending a take"
         } else if !job.request.resume_from.isEmpty {
@@ -87,7 +95,9 @@ private struct QueueItem: View {
         }
         let style = job.isTranscription ? nil : cover.cover_preset.isEmpty ? nil : cover.cover_preset
         let game = studio.relay(for: cover.id).map { "Telephone, round \($0.round) of \($0.rounds)" }
-        return [game ?? work, game == nil ? style : nil].compactMap { $0 }.joined(separator: " · ")
+        let model = cover.quality == .flash ? "ACE Flash" : cover.isDraftRender ? "YuE2 Draft" : "YuE2"
+        let engine = job.isGeneration && job.request.comparison == nil ? model : nil
+        return [game ?? work, engine, game == nil ? style : nil].compactMap { $0 }.joined(separator: " · ")
     }
 
     private var waiting: String {

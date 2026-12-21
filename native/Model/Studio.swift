@@ -32,15 +32,30 @@ import Observation
     /// The cover being edited. Changes save themselves.
     var project = Project() { didSet { projectDidChange(from: oldValue) } }
     private(set) var projects: [Project] = []
+    private var sourceFingerprints: [String: String] = [:]
+    var sourceGroupKeys: [String: String] { SourceGroups.keys(projects, fingerprints: sourceFingerprints) }
+
+    func indexSources(_ sources: [String]) async {
+        guard let library = service.library else { return }
+        let previous = sourceFingerprints
+        let worker = Task.detached(priority: .utility) {
+            SourceGroups.fingerprints(sources, library: library, known: previous)
+        }
+        let indexed = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+        if !Task.isCancelled, indexed != previous { sourceFingerprints = indexed }
+    }
     private(set) var jobs: [Job] = []
     private(set) var health: Health?
     private(set) var estimate: RenderEstimate?
     var step = CoverStep.song
     /// The detail shows the queue instead of the open cover.
     var showingQueue = false
+    var showProjectSwitcher = false
     var notice: Notice?
     var importing = false
     var submitting = false
+    var ranking: Task<Void, Never>?
+    var rankingStatus = ""
     /// Takes that finished since the app opened and have not been played.
     private(set) var unheard: Set<String> = []
     /// A take's seed that the next takes of this cover reuse, instead of a new one each.
@@ -68,6 +83,9 @@ import Observation
         let id = UUID()
         var job: String
         var cover: Project
+        var batch: [Project]?
+        var chorus = false
+        var comparison: String?
     }
 
     var chains: [Chain] = [] {
@@ -78,7 +96,7 @@ import Observation
             for id in was.subtracting(now) { service.expectFollowUp(id, false) }
         }
     }
-    @ObservationIgnored private var saved = Project()
+    private var saved = Project()
     /// Chains whose take is being queued.
     @ObservationIgnored var advancing: Set<UUID> = []
     /// Games of telephone in progress: covers whose newest take is listened to and covered again.
@@ -133,7 +151,8 @@ import Observation
     // MARK: Derived state
 
     var isReady: Bool { phase == .ready }
-    var hasContent: Bool { project.hasContent }
+    var hasContent: Bool { project.hasContent || project.content != saved.content }
+    var hasUnsavedChanges: Bool { isDirty && (hasContent || !project.id.isEmpty) }
     var currentJobs: [Job] { project.id.isEmpty ? [] : jobs.filter { $0.request.project.id == project.id } }
     /// The transcription or render under way for this cover. A take being separated leaves it free to edit.
     var activeJob: Job? { currentJobs.first { $0.active && !$0.isSeparation } }
@@ -153,16 +172,20 @@ import Observation
     var locked: Bool {
         submitting || importing || activeJob != nil || chains.contains { $0.cover.id == project.id } || relays.contains { $0.cover == project.id }
     }
-    var takes: [Job] { currentJobs.filter { $0.isGeneration && !$0.tracks.isEmpty } }
+    var takes: [Job] { currentJobs.filter { $0.isGeneration && $0.request.melodyOnly != true && !$0.tracks.isEmpty } }
     /// A stopped or failed attempt worth showing: the most recent job, if it did not finish.
     var setback: Job? {
         guard let latest = currentJobs.first(where: { !$0.isSeparation }), ["failed", "cancelled"].contains(latest.status) else { return nil }
         return latest
     }
     var selectedPreset: CoverPreset? { presets.preset(matching: project) }
-    var modelsReady: Bool { health?.transcriptionReady == true && health?.ready(project.quality) == true }
+    var modelsReady: Bool { (project.isOriginal || health?.transcriptionReady == true) && health?.ready(project.quality) == true }
+    /// The excerpt receives its own memory and prompt checks after slicing.
+    var canAudition: Bool {
+        isReady && modelsReady && (project.isOriginal || project.hasSong) && project.hasWords && project.hasStyle && !locked
+    }
     var canCreate: Bool {
-        isReady && modelsReady && project.hasSong && project.hasWords && project.hasStyle && !locked && estimate?.allowed != false
+        canAudition && estimate?.allowed != false
     }
 
     func isBusy(_ id: String) -> Bool {
@@ -171,7 +194,7 @@ import Observation
     }
 
     func takeCount(_ id: String) -> Int {
-        jobs.reduce(0) { $0 + ($1.isGeneration && $1.request.project.id == id ? $1.tracks.count : 0) }
+        jobs.reduce(0) { $0 + ($1.isGeneration && $1.request.melodyOnly != true && $1.request.project.id == id ? $1.tracks.count : 0) }
     }
 
     /// A finished transcription of this recording. Covers of the same song share it.
@@ -336,6 +359,7 @@ import Observation
         polling?.cancel()
         autosave?.cancel()
         player.pause()
+        ranking?.cancel()
         installer.cancel()
         if isReady { await save() }
         await service.stop()
@@ -368,7 +392,7 @@ import Observation
     }
 
     private func apply(_ state: LibraryState) {
-        let covers = state.projects.filter { $0.app_mode == "covers" }
+        let covers = state.projects.filter { $0.app_mode == "covers" || $0.isOriginal }
         if covers != projects { projects = covers }
         // An agent may have edited the open cover. Its changes are taken, and any unsaved
         // edits made here at the same time are kept on top of them and saved.
@@ -442,7 +466,7 @@ import Observation
     /// Writes the open cover if it changed. An untouched new cover is never stored.
     @discardableResult func save() async -> Bool {
         if let saving { _ = await saving.value }
-        guard isReady, isDirty, project.hasContent || !project.id.isEmpty else { return true }
+        guard isReady, hasUnsavedChanges else { return true }
         let sent = project
         let task = Task { [weak self] () -> Bool in
             guard let self else { return false }
@@ -472,14 +496,19 @@ import Observation
         projects.insert(stored, at: 0)
     }
 
-    func load(_ target: Project) {
+    /// Step commands work even when the queue has replaced the editor.
+    func navigate(to destination: CoverStep) {
         showingQueue = false
+        step = destination
+    }
+
+    func load(_ target: Project) {
         resetLookup()
         pinnedSeed = nil
         saved = target
         project = target
         estimate = nil
-        step = takeCount(target.id) > 0 || isBusy(target.id) ? .create : .song
+        navigate(to: takeCount(target.id) > 0 || isBusy(target.id) ? .create : .song)
         Task {
             await loadSongDetails()
             await refreshEstimate()
@@ -493,9 +522,18 @@ import Observation
 
     /// Opens the cover a job belongs to.
     func show(_ job: Job) async {
-        showingQueue = false
         guard let target = projects.first(where: { $0.id == job.request.project.id }) else { return }
         await open(target)
+        if project.id == target.id { navigate(to: .create) }
+    }
+
+    func newOriginal() async {
+        guard await save() else { return }
+        var original = newProject()
+        original.app_mode = "original"
+        original.title = Project.untitledOriginal
+        original.cot = "off"
+        load(original)
     }
 
     func newCover() async {
@@ -564,7 +602,7 @@ import Observation
         guard await save() else { return }
         let snapshot = project
         let transcription = transcription(of: snapshot.cover_source)
-        if transcription != nil || snapshot.hasEditedScore {
+        if snapshot.isOriginal || transcription != nil || snapshot.hasEditedScore {
             // A pinned seed repeats a take, so its words stay exactly as they were.
             await generate(snapshot, from: transcription, labelling: pinnedSeed == nil)
         } else if let job = await submit(JobRequest(kind: "transcribe", project: snapshot, source: snapshot.cover_source)) {
@@ -590,12 +628,12 @@ import Observation
     }
 
     /// How the lyrics sit on the score a take would use, at the cover's tempo.
-    var lyricFit: LyricFit? { LyricFit(lyrics: project.lyrics, score: score, tempo: project.tempo) }
+    var lyricFit: LyricFit? { LyricFit(lyrics: project.lyrics, score: score, tempo: project.tempo, timed: project.lyrics_timed) }
 
     /// Labels the lyrics with the score's sections now, rather than when the next take starts.
     func labelSections() {
-        guard !locked, let labelled = LyricFit.labelled(project.lyrics, score: score) else { return }
-        project.lyrics = labelled
+        guard !locked else { return }
+        project.labelLyrics(score: score)
     }
 
     /// Typing in the score makes it this cover's own; clearing it, or typing it back, returns to the original.
@@ -615,6 +653,12 @@ import Observation
                 // The cover stays locked until its music job is queued.
                 guard advancing.insert(chain.id).inserted else { continue }
                 Task {
+                    if let batch = chain.batch {
+                        await submitBatch(batch, from: job, chorus: chain.chorus, comparison: chain.comparison)
+                        chains.removeAll { $0.id == chain.id }
+                        advancing.remove(chain.id)
+                        return
+                    }
                     let made = await generate(chain.cover, from: job)
                     // A game of telephone follows the take it has just queued, or ends if there is none.
                     if let relay = relays.firstIndex(where: { $0.cover == chain.cover.id }) {
@@ -631,24 +675,14 @@ import Observation
 
     /// Queues the music job with the score heard in the reference song.
     @discardableResult func generate(_ snapshot: Project, from transcription: Job?, resuming: Job? = nil, labelling: Bool = true) async -> Job? {
-        var cover = snapshot
-        // A score edited by hand or by an agent is rendered as written.
-        if !cover.hasEditedScore {
-            guard let transcription, let score = cover.keepsHarmony ? transcription.result.full_abc : transcription.result.abc, !score.isEmpty else {
-                notice = Notice(title: "No melody was found", message: "Moonshift could not hear a usable melody in this recording. Try a clearer recording of the song.")
-                return nil
-            }
-            cover.abc = score
-            cover.cover_job = transcription.id
-        } else if cover.cover_job.isEmpty {
-            cover.cover_job = transcription?.id ?? "edited"
-        }
-        // Unlabelled lyrics take the score's sections, which helps the singer keep its place.
-        if resuming == nil, labelling, let labelled = LyricFit.labelled(cover.lyrics, score: cover.abc) { cover.lyrics = labelled }
+        let cover: Project
+        do { cover = try snapshot.prepared(with: transcription, label: resuming == nil && labelling) }
+        catch { report(error, title: "No melody was found"); return nil }
         if cover.id == project.id {
             // The saved cover records which score and words it was made from.
             project.abc = cover.abc
             project.lyrics = cover.lyrics
+            project.lyrics_labels = cover.lyrics_labels
             project.cover_job = cover.cover_job
             guard await save() else { return nil }
         }
@@ -662,7 +696,7 @@ import Observation
             return job
         } catch {
             let titles = ["transcribe": "Moonshift could not start listening", "separate": "This take could not be separated"]
-            report(error, title: titles[request.kind] ?? "This cover could not be started")
+            report(error, title: titles[request.kind] ?? "This render could not be started")
             return nil
         }
     }
@@ -687,9 +721,10 @@ import Observation
     }
 
     /// Renders a take's song again at another quality: the same performance, note for note.
-    func rerender(_ track: AudioTrack, of job: Job, at quality: Quality) async {
+    func rerender(_ track: AudioTrack, of job: Job, at quality: Quality, finishDraft: Bool = false) async {
         var cover = job.request.project
         cover.takes = 1; cover.seed = track.seed; cover.engine = quality.rawValue
+        if finishDraft { cover.ode_steps = 32 }
         await followUp(JobRequest(kind: "generate", project: cover, resumeFrom: job.id, take: takeNumber(of: track)),
                        failure: "This take could not be rendered again")
     }
@@ -731,7 +766,15 @@ import Observation
 
     func delete(_ job: Job) async {
         // A take's instrumental and a cappella go with it.
-        let parts = jobs.filter { $0.isSeparation && $0.request.resume_from == job.id && !$0.active }
+        let parts = jobs.filter { child in
+            (child.request.edit?.action == .stems && job.tracks.contains { $0.audio == child.request.parentAudio }) ||
+            (child.isSeparation && child.request.resume_from == job.id) ||
+            (child.isTranscription && job.tracks.contains { $0.audio == child.request.source })
+        }
+        guard !parts.contains(where: \.active) else {
+            notice = Notice(title: "Take in use", message: "Stop analysis or separation before deleting this take.")
+            return
+        }
         if (([job] + parts).flatMap(\.tracks)).contains(where: { $0.audio == player.source }) { player.stop() }
         do {
             for part in parts { try service.deleteJob(part.id) }
@@ -745,8 +788,10 @@ import Observation
     /// Brings back everything a take's performance came from, and pins its seed,
     /// so the next take repeats it: at another length, the same song grows or stops sooner.
     func reuseSeed(of track: AudioTrack, in job: Job) {
+        guard job.request.fullSong == nil else { return }
         let source = job.request.project
-        project.lyrics = source.lyrics; project.style = source.style; project.voice = source.voice
+        project.lyrics = source.lyrics; project.lyrics_timed = source.lyrics_timed; project.lyrics_labels = source.lyrics_labels
+        project.style = source.style; project.voice = source.voice
         project.vocal_prompt = source.vocal_prompt; project.cover_preset = source.cover_preset; project.language = source.language
         project.cot = source.cot; project.tempo = source.tempo; project.cfg_scale = source.cfg_scale
         project.temperature = source.temperature; project.engine = source.engine; project.ode_steps = source.ode_steps
@@ -768,6 +813,16 @@ import Observation
     // MARK: Listening
 
     func markHeard(_ source: String) { unheard.remove(source) }
+
+    func preview(_ track: AudioTrack, title: String, range: Range<Double>, looping: Bool) {
+        do {
+            if player.source != track.audio {
+                try player.load(service.file(track.audio), source: track.audio, title: title, waveform: track.waveform)
+            }
+            unheard.remove(track.id)
+            player.preview(range, repeatSelection: looping)
+        } catch { report(error, title: "This selection could not be played") }
+    }
 
     func toggle(_ track: AudioTrack, title: String) {
         unheard.remove(track.id)

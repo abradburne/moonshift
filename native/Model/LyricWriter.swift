@@ -41,13 +41,13 @@ enum LyricWriter {
         if #available(macOS 26.0, *) {
             switch SystemLanguageModel.default.availability {
             case .available: return ""
-            case .unavailable(.appleIntelligenceNotEnabled): return "Turn on Apple Intelligence in System Settings to rewrite lyrics."
+            case .unavailable(.appleIntelligenceNotEnabled): return "Turn on Apple Intelligence in System Settings to write lyrics."
             case .unavailable(.modelNotReady): return "Apple Intelligence is still getting ready. Try again in a little while."
             default: return "This Mac cannot run Apple's on-device language model."
             }
         }
         #endif
-        return "Rewriting lyrics needs macOS 26 or later with Apple Intelligence."
+        return "Writing lyrics needs macOS 26 or later with Apple Intelligence."
     }
 
     /// Languages the model writes, by English name, for translations.

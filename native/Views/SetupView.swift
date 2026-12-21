@@ -200,6 +200,10 @@ struct SetupPanel: View {
                         }
                     }
                 }
+                if chosenQuality == .flash {
+                    Link("Review the ACE Music Community License before downloading", destination: URL(string: "https://huggingface.co/ACE-Music/ACE-Music-V1-Flash/blob/main/LICENSE")!)
+                        .font(.callout)
+                }
                 if studio.service.isPackaged, studio.phase == .needsSetup { location }
                 if !installer.missingTools.isEmpty { requirements }
             }
@@ -326,9 +330,11 @@ struct SetupPanel: View {
     }
 
     private func begin() {
-        if case .engines(let quality) = plan { Quality.preferred = quality }
         Task {
-            if await installer.install(plan, installingTools: true) { await studio.installFinished() }
+            if await installer.install(plan, installingTools: true) {
+                if case .engines(let quality) = plan, quality != .flash { Quality.preferred = quality }
+                await studio.installFinished()
+            }
         }
     }
 }

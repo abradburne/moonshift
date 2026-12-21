@@ -18,16 +18,30 @@ struct SettingsView: View {
 private struct GeneralSettings: View {
     @Bindable var studio: Studio
     @State private var quality = Quality.preferred
+    @AppStorage("StrictRenderMemory") private var strictMemory = false
+    @AppStorage("PressureAwareAuditions") private var pressureAware = false
 
     var body: some View {
         Form {
             Section {
-                Picker("Quality for new covers", selection: $quality) {
+                Picker("Model for new covers", selection: $quality) {
                     ForEach(Quality.allCases) { Text("\($0.name) (\($0.bits))").tag($0) }
                 }
                 .onChange(of: quality) { _, new in Quality.preferred = new }
             } footer: {
                 Text("High precision keeps more of the music model and needs more memory. Each cover can also choose its own.")
+            }
+            Section {
+                Toggle("Require recommended memory before rendering", isOn: $strictMemory)
+                    .onChange(of: strictMemory) { Task { await studio.refreshEstimate() } }
+                if strictMemory {
+                    Toggle("Allow short auditions with less free memory", isOn: $pressureAware)
+                        .onChange(of: pressureAware) { Task { await studio.refreshEstimate() } }
+                }
+            } footer: {
+                Text(strictMemory
+                     ? "Renders wait for the recommended memory. Short auditions can use a lower threshold on Macs with 32 GiB or more."
+                     : "Low available memory shows a warning. You can still start a render. Live memory protection stays on.")
             }
             Section {
                 Toggle("Look up songs online", isOn: $studio.onlineLookup)
@@ -79,7 +93,8 @@ private struct ModelSettings: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Models, covers and takes are kept together in this folder. The models are for personal, non-commercial use under their own terms.")
                     HStack(spacing: 14) {
-                        Link("Music model terms", destination: URL(string: "https://huggingface.co/m-a-p/YuE2-3B")!)
+                        Link("ACE Flash terms", destination: URL(string: "https://huggingface.co/ACE-Music/ACE-Music-V1-Flash/blob/main/LICENSE")!)
+                        Link("YuE2 terms", destination: URL(string: "https://huggingface.co/m-a-p/YuE2-3B")!)
                         Link("Transcription model terms", destination: URL(string: "https://huggingface.co/m-a-p/SheetSage2")!)
                     }
                 }

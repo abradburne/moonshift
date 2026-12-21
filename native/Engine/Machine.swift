@@ -5,7 +5,7 @@ import Foundation
 enum Machine {
     static let gib = 1024.0 * 1024 * 1024
 
-    /// Free memory the way Activity Monitor's pressure sees it, and the limits a render plans within.
+    /// Estimate reclaimable pages separately from the kernel pressure signal.
     static func memory() -> MemoryState {
         let total = Double(ProcessInfo.processInfo.physicalMemory) / gib
         var statistics = vm_statistics64()
@@ -17,7 +17,8 @@ enum Machine {
         if status == KERN_SUCCESS {
             let page = Double(vm_kernel_page_size)
             free = Double(Int64(statistics.free_count) - Int64(statistics.speculative_count)) * page / gib
-            available = free + Double(statistics.inactive_count) * page / gib
+            // free_count already includes reclaimable speculative pages.
+            available = (Double(statistics.free_count) + Double(statistics.inactive_count)) * page / gib
         }
         func rounded(_ value: Double) -> Double { (value * 100).rounded() / 100 }
         return MemoryState(total_gib: rounded(total), available_gib: rounded(available), free_gib: rounded(free),

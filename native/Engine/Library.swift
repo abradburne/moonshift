@@ -217,24 +217,24 @@ final class Library: @unchecked Sendable {
     // MARK: Jobs
 
     /// The forecast for a job queued now: memory held by running jobs is given back before it starts.
-    func queuedEstimate(_ project: Project, kind: String = "generate") -> RenderEstimate {
+    func queuedEstimate(_ project: Project, kind: String = "generate", advisory: Bool = false) -> RenderEstimate {
         let now = memory()
         let released = reclaimable()
         var result: RenderEstimate
         if released > 0 {
             var future = now
             future.available_gib = min(future.total_gib, future.available_gib + released)
-            result = estimator.estimate(project, kind: kind, memory: future)
+            result = estimator.estimate(project, kind: kind, memory: future, advisory: advisory)
             result.memory = now
         } else {
-            result = estimator.estimate(project, kind: kind, memory: now)
+            result = estimator.estimate(project, kind: kind, memory: now, advisory: advisory)
         }
         result.queued_reclaim_gib = (released * 10).rounded() / 10
         return result
     }
 
     /// Stores the exact cover snapshot and queues it; edits made while it runs never alter it.
-    @discardableResult func createJob(_ request: JobRequest) throws -> Job {
+    @discardableResult func createJob(_ request: JobRequest, advisory: Bool = false) throws -> Job {
         try request.validate()
         // A recording already being listened to is not listened to twice.
         if request.kind == "transcribe", let listening = withLock({
@@ -247,6 +247,14 @@ final class Library: @unchecked Sendable {
             jobsByID.values.first { $0.isSeparation && ($0.active || $0.status == "complete") && $0.request.source == request.source }
         }) {
             return split
+        }
+        if let edit = request.edit { _ = try parentTrack(edit, project: request.project) }
+        if let patch = request.patch {
+            guard jobs.contains(where: { job in
+                job.request.project.id == request.project.id && job.request.project.quality == .flash &&
+                job.request.melodyOnly != true && job.tracks.contains { $0.audio == patch.audio && $0.abc == request.flashScore && patch.end <= $0.duration }
+            }) else { throw ServiceError("Choose a scored ACE take from this project.") }
+            _ = try resolve(patch.audio)
         }
         if request.kind != "generate" { _ = try resolve(request.source) }
         if request.project.hasSong { _ = try resolve(request.project.cover_source) }
@@ -271,8 +279,8 @@ final class Library: @unchecked Sendable {
                 if !same { throw ServiceError("Resume preserves the saved song. Keep lyrics, style, score, voice, seed, and sampling unchanged.") }
             }
         }
-        let forecast = queuedEstimate(request.project, kind: request.kind)
-        guard forecast.allowed else { throw ServiceError(forecast.reason) }
+        let forecast = queuedEstimate(request.project, kind: request.estimateKind, advisory: advisory)
+        guard forecast.allowed || (request.edit?.automatic == true && forecast.waitingForMemory == true) else { throw ServiceError(forecast.reason) }
         var job = Job(id: UUID().uuidString.lowercased(), status: "queued", stage: "Queued", created_at: timestamp(), request: request)
         job.take = 1
         job.estimate = forecast
@@ -334,7 +342,11 @@ final class Library: @unchecked Sendable {
 
     func deleteJob(_ id: String) throws {
         try withLock {
-            if try job(id).active { throw ServiceError("Cancel this job before deleting it.") }
+            let target = try job(id)
+            if target.active { throw ServiceError("Cancel this job before deleting it.") }
+            if jobsByID.values.contains(where: { item in
+                item.active && target.tracks.contains { $0.audio == item.request.parentAudio || item.request.edit?.parts.values.contains($0.audio) == true }
+            }) { throw ServiceError("Wait for the section repair before deleting this take.") }
             try FileManager.default.removeItem(at: folder(of: id))
             jobsByID[id] = nil
             writtenAt[id] = nil

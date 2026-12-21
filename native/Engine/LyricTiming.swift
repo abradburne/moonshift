@@ -196,3 +196,15 @@ extension LyricTiming {
         return Double(row[y.count]) / Double(max(x.count, y.count)) <= 0.34
     }
 }
+
+extension LyricTiming {
+    static func sidecar(lyrics: String, score: String, duration: Double, heard: [Heard]) -> String {
+        var lines = cues(lyrics: lyrics, score: score, duration: duration)
+        if lines.isEmpty || lines.first?.start ?? 0 >= duration {
+            lines = cues(lyrics: lyrics, score: "", duration: duration)
+        }
+        let timed = aligned(lines, to: heard)
+        return LyricTimes.lrc(timed.filter { $0.start >= 0 && $0.start < duration }
+            .map { LyricTimes.Line(start: $0.start, text: $0.text) })
+    }
+}
