@@ -9,8 +9,8 @@
 #                                    and covers live in Application Support.
 #                                    Written to build/release/, with a .dmg
 #
-# A release bundles two tools so that nothing has to be installed first: uv, and
-# the music engine built by scripts/setup-metal.sh. Point MOONSHIFT_ENGINE_BINARY
+# A release bundles its tools so that nothing has to be installed first: uv, and
+# the music engine and its model converter built by scripts/setup-metal.sh. Point MOONSHIFT_ENGINE_BINARY
 # or MOONSHIFT_UV_BINARY at other copies if needed.
 #   build-moonshift.sh --snapshot    development build that can save screenshots of
 #                                    itself (see native/Dev/Snapshot.swift)
@@ -65,17 +65,24 @@ if $packaged; then
   engine=${MOONSHIFT_ENGINE_BINARY:-.runtime/audio.cpp/build/macos-metal-release/bin/audiocpp_cli}
   # A copy kept in build/engine wins, for checkouts whose own engine targets a newer macOS.
   [[ -z "${MOONSHIFT_ENGINE_BINARY:-}" && -x build/engine/audiocpp_cli ]] && engine=build/engine/audiocpp_cli
+  # The converter makes the YuE2 RS 4.6B GGUF on the user's Mac; it sits beside the engine.
+  converter=${engine:h}/audiocpp_gguf
+  spec=.runtime/audio.cpp/model_specs/yue2.json
   uv=${MOONSHIFT_UV_BINARY:-$(command -v uv)}
-  [[ -x "$engine" && -x "$uv" ]] || { print 'A release needs the built music engine and uv. Run scripts/setup-moonshift.sh first.'; exit 1 }
+  [[ -x "$engine" && -x "$converter" && -f "$spec" && -x "$uv" ]] || { print 'A release needs the built music engine, its converter and uv. Run scripts/setup-metal.sh first.'; exit 1 }
   # The engine must run wherever the app does, not only on the Mac that built it.
-  minimum=$(vtool -show-build "$engine" | awk '/minos/ {print $2}')
-  [[ "${minimum%%.*}" -le 14 ]] || { print "The music engine was built for macOS $minimum. Rebuild it with scripts/setup-metal.sh."; exit 1 }
+  for binary in "$engine" "$converter"; do
+    minimum=$(vtool -show-build "$binary" | awk '/minos/ {print $2}')
+    [[ "${minimum%%.*}" -le 14 ]] || { print "The music engine was built for macOS $minimum. Rebuild it with scripts/setup-metal.sh."; exit 1 }
+  done
   mkdir -p "$app/Contents/Helpers"
   cp "$engine" "$app/Contents/Helpers/audiocpp_cli"
+  cp "$converter" "$app/Contents/Helpers/audiocpp_gguf"
   cp "$uv" "$app/Contents/Helpers/uv"
   mkdir -p "$app/Contents/Resources/studio" "$app/Contents/Resources/scripts"
   cp studio/*.py studio/deformer_mlx.cpp "$app/Contents/Resources/studio/"
   cp scripts/setup-*.sh scripts/patch-metal-progress.py "$app/Contents/Resources/scripts/"
+  cp "$spec" "$app/Contents/Resources/scripts/yue2-model-spec.json"
   cp LICENSE THIRD_PARTY_NOTICES.md "$app/Contents/Resources/"
 else
   location="<key>StudioRoot</key><string>$PWD</string>"

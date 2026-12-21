@@ -75,7 +75,16 @@ import Observation
     static func downloadLabel(_ quality: Quality) -> String {
         "about \(Int((Double(downloadSize(quality)) / 1e9).rounded())) GB"
     }
-    private static func musicBytes(_ quality: Quality) -> Int64 { quality == .flash ? 10_900_000_000 : (quality == .standard ? 2_665_641_504 : 4_264_195_616) + 265_218_656 }
+    /// Free space setup needs: RS keeps its download until the 8-bit conversion is written.
+    static func diskNeeded(_ quality: Quality) -> Int64 { downloadSize(quality) + (quality == .rs ? 5_333_945_568 : 0) }
+    private static func musicBytes(_ quality: Quality) -> Int64 {
+        switch quality {
+        case .flash: 10_900_000_000
+        case .standard: 2_665_641_504 + 265_218_656
+        case .high: 4_264_195_616 + 265_218_656
+        case .rs: 9_274_907_648 + 265_218_656
+        }
+    }
     private static let transcriptionBytes: Int64 = 2_759_254_075
 
     func checkTools() {
@@ -99,7 +108,7 @@ import Observation
         let tools = installingTools ? [Step(id: "tools", title: "Developer tools", detail: "Installs \(installableTools.map(\.name).joined(separator: ", ")) with Homebrew")] : []
         let engine = quality == .flash ? [Step(id: "flash-runtime", title: "ACE Music V1 Flash", detail: "Isolated MLX environment")] : helpers == nil ? [Step(id: "engine", title: "Music engine", detail: "Compiled for your Mac's GPU · takes a few minutes")] : []
         return tools + engine + [
-            Step(id: "music", title: "Music model", detail: "\(quality == .flash ? "ACE Flash" : "YuE2") \(quality.bits) · \(Self.musicBytes(quality).formatted(.byteCount(style: .file)))"),
+            Step(id: "music", title: "Music model", detail: "\(quality.label)\(quality == .rs ? "" : " " + quality.bits) · \(Self.musicBytes(quality).formatted(.byteCount(style: .file)))\(quality == .rs ? " · converted to 8-bit on your Mac" : "")"),
             Step(id: "transcriber-runtime", title: "Transcription runtime", detail: "PyTorch, in its own environment"),
             Step(id: "transcriber", title: "Transcription models", detail: "SheetSage2 and MERT · \(Self.transcriptionBytes.formatted(.byteCount(style: .file)))"),
             lookup
@@ -132,6 +141,7 @@ import Observation
         if let helpers {
             environment["MOONSHIFT_PACKAGED"] = "1"
             environment["MOONSHIFT_UV"] = helpers.appendingPathComponent("uv").path
+            environment["MOONSHIFT_CONVERTER"] = helpers.appendingPathComponent("audiocpp_gguf").path
         }
         environment["PATH"] = (Self.searchPath + [environment["PATH"] ?? ""]).joined(separator: ":")
         if withTools { environment["MOONSHIFT_INSTALL_TOOLS"] = installableTools.compactMap(\.formula).joined(separator: " ") }
@@ -240,9 +250,10 @@ import Observation
                 targets = ([models.appendingPathComponent("ACE-Music-V1-Flash")], Self.musicBytes(quality))
                 break
             }
-            let weight = quality.weights
-            let folder = models.appendingPathComponent("YuE2-GGUF")
-            targets = ([folder.appendingPathComponent(weight), folder.appendingPathComponent("yue2-vae-f16.gguf"), folder.appendingPathComponent(".cache")], Self.musicBytes(quality))
+            let folder = models.appendingPathComponent(quality.folder)
+            // RS downloads into source/, which goes once the converted weights are written.
+            let weights = quality == .rs ? [folder.appendingPathComponent("source")] : [folder.appendingPathComponent(quality.weights), folder.appendingPathComponent(".cache")]
+            targets = (weights + [folder.appendingPathComponent("yue2-vae-f16.gguf")], Self.musicBytes(quality))
         case "transcriber":
             targets = ([models.appendingPathComponent("SheetSage2"), models.appendingPathComponent("MERT-v2-FullSong")], Self.transcriptionBytes)
         default:

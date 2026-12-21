@@ -95,7 +95,7 @@ private struct QueueItem: View {
         }
         let style = job.isTranscription ? nil : cover.cover_preset.isEmpty ? nil : cover.cover_preset
         let game = studio.relay(for: cover.id).map { "Telephone, round \($0.round) of \($0.rounds)" }
-        let model = cover.quality == .flash ? "ACE Flash" : cover.isDraftRender ? "YuE2 Draft" : "YuE2"
+        let model = cover.quality == .flash ? "ACE Flash" : cover.isDraftRender ? "YuE2 Draft" : cover.quality == .rs ? "YuE2 RS" : "YuE2"
         let engine = job.isGeneration && job.request.comparison == nil ? model : nil
         return [game ?? work, engine, game == nil ? style : nil].compactMap { $0 }.joined(separator: " · ")
     }

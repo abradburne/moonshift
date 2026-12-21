@@ -7,7 +7,7 @@ struct TakeEntry: Identifiable {
     var label: String {
         let cover = job.request.project
         let style = cover.cover_preset.isEmpty ? String(cover.style.prefix(36)) : cover.cover_preset
-        let model = cover.quality == .flash ? "ACE Flash" : "YuE2 " + cover.quality.bits
+        let model = cover.quality.label
         return "\(style) · \(model) · \(track.seed)"
     }
 }

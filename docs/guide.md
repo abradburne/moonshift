@@ -130,6 +130,18 @@ section labels share 4,096 characters. The language model unloads before
 audio rendering. Flash does not support YuE2 guidance, drafts, extensions
 or resuming a partial take. Agents can select it with `quality: "flash"`.
 
+**YuE2 RS 4.6B** is an optional, larger YuE2 from Ruach Studio
+([model card](https://huggingface.co/goldhub/YuE2-RS-FTW-4.6B)). It has 38 layers
+instead of 28 and takes the same lyrics, style, scores, guidance and drafts.
+Select *YuE2 RS · 4.6B* in Create and install it. Setup downloads the author's
+9.3 GB weights, checks them, converts them to an 8-bit model on your Mac and
+then deletes the download, so it needs about 15 GB free while it runs and keeps
+5.6 GB. It renders about a fifth slower than YuE2 8-bit and needs about 1 GB more
+memory, plus a larger song cache. Automatic never chooses it. Its weights are
+under CC BY-NC-SA 4.0; the card says organisations need a licence from the
+author. Moonshift pins the version it was tested with, not the later v2.
+Agents can select it with `quality: "rs"`.
+
 ## Melodies and repairs
 
 For originals, select **ACE Flash → Explore 3 Melodies** in Create. Each

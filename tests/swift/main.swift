@@ -750,6 +750,21 @@ await test("estimates follow length, guidance and precision") {
     check(chosen.allowed && chosen.engine == "metal-q4" && chosen.selection_note?.contains("Automatic chose 4-bit") == true)
 }
 
+await test("RS 4.6B has its own folder, size and label") {
+    let estimator = Estimator(installed: { _ in true }, coversInstalled: { true })
+    var high = Project(); high.engine = "metal-q8"; high.max_tokens = 9000
+    var rs = high; rs.engine = Quality.rs.rawValue
+    let a = estimator.estimate(high, memory: memory), b = estimator.estimate(rs, memory: memory)
+    // 38 layers of song cache against 28, and larger weights.
+    check(abs(b.cache_gib / a.cache_gib - 38.0 / 28.0) < 0.001)
+    check(b.peak_high_gib > a.peak_high_gib + 1 && b.engine == "metal-rs")
+    // Automatic never picks it, even when it is the only YuE2 installed.
+    check(Estimator(installed: { $0 == "metal-rs" }, coversInstalled: { true }).engine(for: Project()) == "metal-q8")
+    check(Quality.rs.folder != Quality.high.folder && Quality.rs.setupArgument == "rs" && Quality.rs.label == "YuE2 RS 4.6B")
+    check(Quality.high.label == "YuE2 8-bit" && Quality.flash.label == "ACE Flash")
+    check(rs.quality == .rs && !rs.isDraftRender)
+}
+
 await test("low memory and missing models are refused") {
     var project = Project(); project.engine = "metal-q4"; project.max_tokens = 1500
     var low = memory; low.available_gib = 7

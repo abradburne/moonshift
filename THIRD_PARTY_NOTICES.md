@@ -4,13 +4,14 @@ Moonshift's own application code is licensed under the [GNU General Public
 License, version 3 or later](LICENSE). That license does not relicense
 third-party code, model weights, tokenizers, or assets.
 Setup downloads these separately; none are included in this Git repository.
-Release builds of the app include uv and a compiled copy of the audio.cpp runtime.
+Release builds of the app include uv and compiled copies of the audio.cpp runtime and its GGUF converter.
 Their original licenses and notices remain alongside the downloaded files.
 
 | Component | Upstream / terms |
 | --- | --- |
 | YuE2 generation and VAE models | [Model card](https://huggingface.co/m-a-p/YuE2-3B), [model-weight terms](https://github.com/multimodal-art-projection/YuE/blob/main/MODEL_LICENSE): CC BY-NC 4.0 with additional creator permission in current upstream terms |
 | audio.cpp Metal runtime | [Repository](https://github.com/0xShug0/audio.cpp), [Apache 2.0 license](https://github.com/0xShug0/audio.cpp/blob/main/LICENSE); includes separately licensed components such as GGML |
+| Optional YuE2 RS 4.6B by Ruach Studio | [Model card](https://huggingface.co/goldhub/YuE2-RS-FTW-4.6B), [CC BY-NC-SA 4.0](https://huggingface.co/goldhub/YuE2-RS-FTW-4.6B/blob/main/LICENSE); fine-tuned from YuE2-3B, whose terms also apply. Downloaded and converted to 8-bit on the user's Mac; the weights are not redistributed. |
 | Quantized YuE2 conversions | [Conversion card](https://huggingface.co/audio-cpp/Yue2-3B-GGUF); original model-weight terms apply |
 | Optional [ACE Music](https://acemusic.ai) V1 Flash | [Community License for the weights](https://huggingface.co/ACE-Music/ACE-Music-V1-Flash/blob/main/LICENSE), [Apache 2.0 runtime](https://github.com/ACE-Music/ACE-Music-V1-Flash/tree/v0.1.2). Review sections 3 and 4 before distribution or offering a generation service. |
 | Optional Apollo music restoration | [Apollo inference code](https://github.com/JusperLee/Apollo/tree/d72b12cf8b5d9b80acdbe8082f0451389afc6407) adapted to omit the training base class, [Kai Li and Yi Luo, weights and CC BY-SA 4.0 terms](https://huggingface.co/JusperLee/Apollo) |

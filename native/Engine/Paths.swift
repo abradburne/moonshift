@@ -8,7 +8,7 @@ struct Paths {
     /// Resolved, so paths built from it compare equal however the folder was reached.
     let root: URL
     let code: URL
-    /// Tools shipped inside the packaged app: the music engine and uv.
+    /// Tools shipped inside the packaged app: the music engine, its GGUF converter and uv.
     let helpers: URL?
 
     init(root: URL, code: URL, helpers: URL? = nil) {
@@ -19,7 +19,8 @@ struct Paths {
 
     var data: URL { root.appendingPathComponent("data") }
     var models: URL { root.appendingPathComponent(".models") }
-    var gguf: URL { models.appendingPathComponent("YuE2-GGUF") }
+    /// Where a music model keeps its weights, decoder and sidecars.
+    func folder(_ quality: Quality) -> URL { models.appendingPathComponent(quality.folder) }
     var engineLock: URL { root.appendingPathComponent(".runtime/model-job.lock") }
     var temporary: URL { root.appendingPathComponent(".cache/tmp") }
     var coversPython: URL { root.appendingPathComponent(".covers-venv/bin/python") }
@@ -52,11 +53,12 @@ struct Paths {
                     "dit/weights.safetensors", "dit/tokenizer/tokenizer.json", "decoder/weights.safetensors"]
                     .allSatisfy { exists(flashModels.appendingPathComponent($0)) }
         }
-        let weights = (Quality(rawValue: engine) ?? .high).weights
+        let quality = Quality(rawValue: engine) ?? .high
+        let folder = folder(quality)
         let sidecars = ["yue2-model-config.json", "yue2-generation-config.json", "yue2-qwen.tiktoken", "yue2-vae-config.json"]
         return FileManager.default.isExecutableFile(atPath: self.engine.path)
-            && ([gguf.appendingPathComponent(weights), gguf.appendingPathComponent("yue2-vae-f16.gguf")]
-                + sidecars.map { gguf.appendingPathComponent("sidecars/" + $0) }).allSatisfy(exists)
+            && ([folder.appendingPathComponent(quality.weights), folder.appendingPathComponent("yue2-vae-f16.gguf")]
+                + sidecars.map { folder.appendingPathComponent("sidecars/" + $0) }).allSatisfy(exists)
     }
 
     var coversInstalled: Bool {

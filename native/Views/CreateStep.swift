@@ -85,6 +85,7 @@ struct CreateStep: View {
                     Picker("Model", selection: Binding(get: { studio.project.quality }, set: { studio.project.engine = $0.rawValue })) {
                         Text("YuE2 · 4-bit").tag(Quality.standard)
                         Text("YuE2 · 8-bit").tag(Quality.high)
+                        Text("YuE2 RS · 4.6B").tag(Quality.rs)
                         Text("ACE Flash").tag(Quality.flash)
                     }
                     .pickerStyle(.segmented).labelsHidden().fixedSize()
@@ -533,7 +534,7 @@ private struct TakeCard: View {
     }
 
     private var facts: String {
-        var parts = [clockText(track.duration), snapshot.quality == .flash ? "ACE Flash" : "YuE2 " + snapshot.quality.bits, snapshot.isOriginal ? "Original" : snapshot.keepsHarmony ? "Melody and harmony" : "Melody"]
+        var parts = [clockText(track.duration), snapshot.quality.label, snapshot.isOriginal ? "Original" : snapshot.keepsHarmony ? "Melody and harmony" : "Melody"]
         if job.request.fullSong != nil { parts.insert("Chorus", at: 0) }
         if job.request.patch != nil { parts.insert("Repaired", at: 0) }
         if let edit = job.request.edit {

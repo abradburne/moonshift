@@ -25,12 +25,25 @@ struct MusicRender {
         "runtime_license": "https://github.com/0xShug0/audio.cpp/blob/main/LICENSE",
     ]
 
+    static let rsAttribution: [String: String] = [
+        "model_card": "https://huggingface.co/goldhub/YuE2-RS-FTW-4.6B",
+        "model_revision": "10499d2518ef77a73deee0a5e161c9993bc62ecf",
+        "license": "CC BY-NC-SA 4.0; organisations need a licence from Ruach Studio, see the model card",
+        "license_url": "https://huggingface.co/goldhub/YuE2-RS-FTW-4.6B/blob/main/LICENSE",
+        "base_model_card": "https://huggingface.co/m-a-p/YuE2-3B",
+        "base_license_url": "https://github.com/multimodal-art-projection/YuE/blob/main/MODEL_LICENSE",
+        "decoder_card": "https://huggingface.co/m-a-p/YuE2-Vae",
+        "runtime": "https://github.com/0xShug0/audio.cpp",
+        "runtime_license": "https://github.com/0xShug0/audio.cpp/blob/main/LICENSE",
+    ]
+
     func run() throws -> JobResult {
         if let edit = request.edit { return try editTake(edit) }
         let folder = library.folder(of: id)
-        try write(project.quality == .flash ? Self.flashAttribution : Self.attribution, to: folder.appendingPathComponent("model-attribution.json"))
         let engine = library.estimator.engine(for: project)
-        let weights = (Quality(rawValue: engine) ?? .high).weights
+        let model = Quality(rawValue: engine) ?? .high
+        let attribution = model == .flash ? Self.flashAttribution : model == .rs ? Self.rsAttribution : Self.attribution
+        try write(attribution, to: folder.appendingPathComponent("model-attribution.json"))
         var tracks: [AudioTrack] = []
         for take in 1...project.takes {
             let out = folder.appendingPathComponent("take-\(take)")
@@ -40,7 +53,7 @@ struct MusicRender {
             if project.quality == .flash {
                 tracks.append(try flashTake(take, seed: seed, out: out, started: started))
             } else {
-                tracks.append(try yueTake(take, seed: seed, out: out, started: started, engine: engine, weights: weights))
+                tracks.append(try yueTake(take, seed: seed, out: out, started: started, engine: engine, model: model))
             }
             // Completed takes are kept if a later take fails or is cancelled.
             let finished = tracks
@@ -49,11 +62,11 @@ struct MusicRender {
         return JobResult(tracks: tracks)
     }
 
-    private func yueTake(_ take: Int, seed: Int, out: URL, started: Date, engine: String, weights: String) throws -> AudioTrack {
+    private func yueTake(_ take: Int, seed: Int, out: URL, started: Date, engine: String, model: Quality) throws -> AudioTrack {
         let style = project.musicPrompt
-        let base = ["--task", "gen", "--family", "yue2", "--model", paths.gguf.path, "--backend", "metal",
+        let base = ["--task", "gen", "--family", "yue2", "--model", paths.folder(model).path, "--backend", "metal",
                     "--threads", String(Machine.performanceCores),
-                    "--session-option", "yue2.model_gguf=\(weights)", "--session-option", "yue2.vae_gguf=yue2-vae-f16.gguf",
+                    "--session-option", "yue2.model_gguf=\(model.weights)", "--session-option", "yue2.vae_gguf=yue2-vae-f16.gguf",
                     "--lyrics", project.lyrics, "--seed", String(seed), "--out-dir", out.path, "--log"]
         var options: [(String, String)] = [
             ("style", style), ("cot", project.cot), ("guidance_scale", "\(project.cfg_scale)"),
@@ -103,7 +116,7 @@ struct MusicRender {
         let truncated = codes.count >= project.max_tokens || ["true", "1"].contains("\(meta["truncated"] ?? "false")".lowercased())
         let abc = (try? String(contentsOf: score, encoding: .utf8)) ?? ""
         let track = try finishTake(take, out: out, seed: seed, abc: abc, truncated: truncated)
-        let metadata = TakeMetadata(engine: engine, weights: weights, project: project, semantic_frames: codes.count, truncated: truncated,
+        let metadata = TakeMetadata(engine: engine, weights: model.weights, project: project, semantic_frames: codes.count, truncated: truncated,
                                     e2e_seconds: Date().timeIntervalSince(started))
         try write(metadata, to: out.appendingPathComponent("metadata.json"))
         return track

@@ -49,7 +49,7 @@ struct AgentTools {
         "keep": ["type": "string", "enum": ["melody", "melody_and_harmony"], "description": "What to follow from the reference: the melody alone, or its chords too."],
         "tempo": ["type": "number", "minimum": 0.5, "maximum": 1.5, "description": "Speed relative to the reference. 1 keeps its tempo; 0.8 is 20% slower."],
         "length_seconds": ["type": "number", "minimum": 20, "maximum": 640, "description": "Upper limit on the rendered length. A shorter song ends sooner."],
-        "quality": ["type": "string", "enum": ["standard", "high", "flash"], "description": "Standard and high use YuE2 at 4 and 8 bits. Flash uses ACE Music V1 Flash with MLX."],
+        "quality": ["type": "string", "enum": ["standard", "high", "rs", "flash"], "description": "Standard and high use YuE2 at 4 and 8 bits. rs uses Ruach Studio's larger YuE2 RS 4.6B at 8 bits. Flash uses ACE Music V1 Flash with MLX."],
         "score": ["type": "string", "description": "The full ABC score to render from, replacing the transcription. Pass an empty string to go back to the transcribed score."],
     ]
 
@@ -194,7 +194,7 @@ struct AgentTools {
         summary.merge([
             "lyrics": cover.lyrics, "vocal_prompt": cover.vocal_prompt, "language": cover.language,
             "keep": cover.keepsHarmony ? "melody_and_harmony" : "melody", "tempo": cover.tempo,
-            "length_seconds": Double(cover.max_tokens) / 25, "quality": cover.quality == .flash ? "flash" : cover.engine == "metal-q8" ? "high" : "standard",
+            "length_seconds": Double(cover.max_tokens) / 25, "quality": cover.quality == .flash ? "flash" : cover.quality == .rs ? "rs" : cover.engine == "metal-q8" ? "high" : "standard",
             "recording": cover.hasSong ? library.data.appendingPathComponent(cover.cover_source).path : NSNull(),
             "score": score, "score_source": origin, "jobs": owned.map(describe),
         ]) { $1 }
@@ -223,7 +223,7 @@ struct AgentTools {
         }
         if changes["quality"] != nil {
             let quality = try argument(changes, "quality")
-            cover.engine = quality == "flash" ? Quality.flash.rawValue : quality == "high" ? "metal-q8" : "metal-q4"
+            cover.engine = quality == "flash" ? Quality.flash.rawValue : quality == "rs" ? Quality.rs.rawValue : quality == "high" ? "metal-q8" : "metal-q4"
         }
         if changes["score"] != nil {
             let score: String = try argument(changes, "score")
@@ -239,7 +239,8 @@ struct AgentTools {
         case "status":
             let paths = library.paths
             return ["transcription_installed": paths.coversInstalled, "standard_quality_installed": paths.installed("metal-q4"),
-                    "flash_installed": paths.installed(Quality.flash.rawValue), "high_quality_installed": paths.installed("metal-q8"), "memory_available_gb": library.memory().available_gib,
+                    "flash_installed": paths.installed(Quality.flash.rawValue), "high_quality_installed": paths.installed("metal-q8"),
+                    "rs_installed": paths.installed(Quality.rs.rawValue), "memory_available_gb": library.memory().available_gib,
                     "library": paths.root.path, "working_on": library.jobs.filter(\.active).map(describe)]
         case "list_covers":
             return library.projects.filter { $0.app_mode == "covers" }.map { describe($0) }

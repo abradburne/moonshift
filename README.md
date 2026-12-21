@@ -20,7 +20,7 @@ Moonshift keeps your covers on your Mac. Once its models are installed, it works
 
 The source build also includes **Original** mode (⇧⌘N). Start with a title and lyrics, or let Apple Intelligence draft the lyrics on macOS 26. Covers and originals share a searchable library (⌘K), a Style Builder and three-way chorus auditions. See [Writing an original](docs/guide.md#writing-an-original).
 
-The source build supports [ACE Music](https://acemusic.ai) V1 Flash as an experimental alternative to YuE2. See the [model guide](docs/guide.md#choosing-a-model).
+The source build supports [ACE Music](https://acemusic.ai) V1 Flash as an experimental alternative to YuE2, and Ruach Studio's larger [YuE2 RS 4.6B](https://huggingface.co/goldhub/YuE2-RS-FTW-4.6B). See the [model guide](docs/guide.md#choosing-a-model).
 
 ## Get started
 

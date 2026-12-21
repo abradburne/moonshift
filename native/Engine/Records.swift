@@ -143,7 +143,7 @@ struct Project: Codable, Identifiable, Equatable {
         try range("cfg_scale", cfg_scale, 0...5); try range("temperature", temperature, 0...2)
         try range("max_tokens", max_tokens, 32...16000); try range("ode_steps", ode_steps, 4...64)
         try range("takes", takes, 1...8); try range("tempo", tempo, 0.5...1.5)
-        if let engine, engine != "auto", Quality(rawValue: engine) == nil { throw ServiceError("engine must be auto, metal-q8, metal-q4 or ace-flash.") }
+        if let engine, engine != "auto", Quality(rawValue: engine) == nil { throw ServiceError("engine must be auto, metal-q8, metal-q4, metal-rs or ace-flash.") }
         if let frames = nar_chunk_frames, ![0, 512, 1024, 2048, 4096].contains(frames) { throw ServiceError("nar_chunk_frames must be 0, 512, 1024, 2048 or 4096.") }
         guard ["studio", "covers", "original"].contains(app_mode) else { throw ServiceError("Unknown project mode.") }
         if isOriginal && (hasSong || !abc.trimmed.isEmpty) { throw ServiceError("Choose Cover to follow a recording or a score.") }
@@ -152,15 +152,67 @@ struct Project: Codable, Identifiable, Equatable {
 }
 
 enum Quality: String, CaseIterable, Identifiable {
-    case standard = "metal-q4", high = "metal-q8", flash = "ace-flash"
+    case standard = "metal-q4", high = "metal-q8", rs = "metal-rs", flash = "ace-flash"
     var id: String { rawValue }
-    var name: String { self == .flash ? "ACE Flash" : self == .standard ? "Standard" : "High precision" }
-    var detail: String { self == .flash ? "Experimental · MLX · 32 GB RAM recommended" : self == .standard ? "4-bit · lighter on memory" : "8-bit · keeps more of the model" }
-    var bits: String { self == .flash ? "MLX 4-bit" : self == .standard ? "4-bit" : "8-bit" }
+    var name: String {
+        switch self {
+        case .standard: "Standard"
+        case .high: "High precision"
+        case .rs: "RS 4.6B"
+        case .flash: "ACE Flash"
+        }
+    }
+    var detail: String {
+        switch self {
+        case .standard: "4-bit · lighter on memory"
+        case .high: "8-bit · keeps more of the model"
+        case .rs: "Ruach Studio's larger YuE2 · 8-bit · slower"
+        case .flash: "Experimental · MLX · 32 GB RAM recommended"
+        }
+    }
+    var bits: String {
+        switch self {
+        case .standard: "4-bit"
+        case .high, .rs: "8-bit"
+        case .flash: "MLX 4-bit"
+        }
+    }
+    /// How takes and the queue name the model.
+    var label: String {
+        switch self {
+        case .standard, .high: "YuE2 " + bits
+        case .rs: "YuE2 RS 4.6B"
+        case .flash: "ACE Flash"
+        }
+    }
     /// Passed to the setup script.
-    var setupArgument: String { self == .flash ? "flash" : self == .standard ? "q4" : "q8" }
-    /// The music model's weights for this quality.
-    var weights: String { self == .flash ? "lm-mlx-4bit/model.safetensors" : self == .standard ? "yue2-3b-q4_0.gguf" : "yue2-3b-q8_0.gguf" }
+    var setupArgument: String {
+        switch self {
+        case .standard: "q4"
+        case .high: "q8"
+        case .rs: "rs"
+        case .flash: "flash"
+        }
+    }
+    /// The music model's weights for this quality, inside `folder`.
+    var weights: String {
+        switch self {
+        case .standard: "yue2-3b-q4_0.gguf"
+        case .high: "yue2-3b-q8_0.gguf"
+        case .rs: "yue2-rs-4.6b-q8_0.gguf"
+        case .flash: "lm-mlx-4bit/model.safetensors"
+        }
+    }
+    /// The folder under .models holding the weights, decoder and sidecars.
+    var folder: String {
+        switch self {
+        case .standard, .high: "YuE2-GGUF"
+        case .rs: "YuE2-RS-4.6B"
+        case .flash: "ACE-Music-V1-Flash"
+        }
+    }
+    /// Transformer layers, which set the size of the song cache.
+    var layers: Int { self == .rs ? 38 : 28 }
     static var preferred: Quality {
         get { Quality(rawValue: UserDefaults.standard.string(forKey: "CoverPreferredEngine") ?? "") ?? .standard }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "CoverPreferredEngine") }

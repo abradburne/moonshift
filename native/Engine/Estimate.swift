@@ -35,8 +35,9 @@ struct Estimator {
         let branches = project.cfg_scale == 1 ? 1.0 : 2.0
         // Without guidance the first cache is always a full 5120-token chunk, so a short song costs as much as one.
         let cached = branches == 1 ? max(budget, 5120) : budget
-        // 28 layers * 8 KV heads * 128 dimensions * K+V * fp16 bytes.
-        let cache = flash ? 0 : Double(prefix + cached) * 114688 * branches / Machine.gib
+        // Layers (28, or 38 for RS) * 8 KV heads * 128 dimensions * K+V * fp16 bytes.
+        let layers = (Quality(rawValue: engine) ?? .high).layers
+        let cache = flash ? 0 : Double(prefix + cached) * Double(layers * 4096) * branches / Machine.gib
         let low: Double, high: Double, label: String
         if kind == "step-base" || kind == "step-xl" {
             (low, high, label) = kind == "step-xl" ? (12, 20, "ACE-Step XL Base · MLX") : (7, 13, "ACE-Step Base · MLX")
@@ -61,8 +62,10 @@ struct Estimator {
             // releases the language model before loading the DiT and decoder.
             (low, high, label) = (16, 18, "ACE Music V1 Flash · MLX")
         } else {
-            let base = engine == "metal-q4" ? 5.8 : 7.4
-            (low, high, label) = (base + cache, base + cache + 2.5, engine == "metal-q4" ? "Metal · 4-bit" : "Metal · 8-bit")
+            // RS 4.6B: its 8-bit weights are about 1.1 GB larger than the 3B's.
+            let base = engine == Quality.standard.rawValue ? 5.8 : engine == Quality.rs.rawValue ? 8.5 : 7.4
+            let name = engine == Quality.standard.rawValue ? "Metal · 4-bit" : engine == Quality.rs.rawValue ? "Metal · RS 4.6B" : "Metal · 8-bit"
+            (low, high, label) = (base + cache, base + cache + 2.5, name)
         }
         var reasons: [String] = []
         if StemModel(rawValue: kind) != nil || ["step-base", "step-xl", "apollo"].contains(kind), !installed(kind) {

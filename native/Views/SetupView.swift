@@ -204,12 +204,16 @@ struct SetupPanel: View {
                     Link("Review the ACE Music Community License before downloading", destination: URL(string: "https://huggingface.co/ACE-Music/ACE-Music-V1-Flash/blob/main/LICENSE")!)
                         .font(.callout)
                 }
+                if chosenQuality == .rs {
+                    Link("Review the YuE2 RS 4.6B license (CC BY-NC-SA 4.0) before downloading", destination: URL(string: "https://huggingface.co/goldhub/YuE2-RS-FTW-4.6B")!)
+                        .font(.callout)
+                }
                 if studio.service.isPackaged, studio.phase == .needsSetup { location }
                 if !installer.missingTools.isEmpty { requirements }
             }
             HStack(spacing: 12) {
                 if let free = installer.freeSpace, plan != .lookup {
-                    let needed = Installer.downloadSize(chosenQuality)
+                    let needed = Installer.diskNeeded(chosenQuality)
                     if free < needed + 2_000_000_000 {
                         Callout(text: "Only \(free.formatted(.byteCount(style: .file))) is free on this disk.")
                     } else {

@@ -95,6 +95,7 @@ private struct ModelSettings: View {
                     HStack(spacing: 14) {
                         Link("ACE Flash terms", destination: URL(string: "https://huggingface.co/ACE-Music/ACE-Music-V1-Flash/blob/main/LICENSE")!)
                         Link("YuE2 terms", destination: URL(string: "https://huggingface.co/m-a-p/YuE2-3B")!)
+                        Link("YuE2 RS terms", destination: URL(string: "https://huggingface.co/goldhub/YuE2-RS-FTW-4.6B")!)
                         Link("Transcription model terms", destination: URL(string: "https://huggingface.co/m-a-p/SheetSage2")!)
                     }
                 }
